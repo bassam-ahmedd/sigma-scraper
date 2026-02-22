@@ -113,44 +113,102 @@ def plain_get(url, retries=3):
 
 def extract_lens_specs(name):
     n = name.upper()
+    # Extract zoom ranges e.g. 20-200mm → {'type':'zoom','min':'20','max':'200'}
     zoom = re.findall(r'(\d{1,4})-(\d{1,4})\s*MM', n)
-    all_focal = []
-    for z in zoom:
-        all_focal.extend(list(z))
+    is_zoom = len(zoom) > 0
+    zoom_min = zoom[0][0] if zoom else None
+    zoom_max = zoom[0][1] if zoom else None
+    # For primes, extract single focal length
+    prime_focal = None
     if not zoom:
-        all_focal = re.findall(r'(\d{1,4}(?:\.\d+)?)\s*MM', n)
+        primes = re.findall(r'(\d{1,4}(?:\.\d+)?)\s*MM', n)
+        prime_focal = primes[0] if primes else None
+
     aperture = re.findall(r'F/?(\d+(?:\.\d+)?)', n)
     if not aperture:
         aperture = re.findall(r'1:(\d+(?:\.\d+)?)', n)
+    # Only keep first aperture value (widest)
+    aperture = aperture[:1]
+
     fmt    = [c for c in ['DG','DC','DN'] if re.search(r'\b'+c+r'\b', n)]
     line   = [c for c in ['EX','HSM','OS','APO','IF','MACRO','FISHEYE'] if re.search(r'\b'+c+r'\b', n)]
     series = [c for c in ['ART','CONTEMPORARY','SPORT'] if re.search(r'\b'+c+r'\b', n)]
-    mounts = ['CANON EF','CANON RF','NIKON F','NIKON Z','SONY E','SONY A','L-MOUNT','PENTAX','MFT']
+    mounts = ['CANON EF','CANON RF','NIKON F','NIKON Z','SONY E','SONY A',
+              'L-MOUNT','L MOUNT','PENTAX','MFT','MICRO FOUR THIRDS']
     mount  = [m for m in mounts if m in n]
-    return {'focal': all_focal, 'aperture': aperture, 'format': fmt,
-            'line': line, 'series': series, 'mount': mount}
+    return {
+        'is_zoom'    : is_zoom,
+        'zoom_min'   : zoom_min,
+        'zoom_max'   : zoom_max,
+        'prime_focal': prime_focal,
+        'aperture'   : aperture,
+        'format'     : fmt,
+        'line'       : line,
+        'series'     : series,
+        'mount'      : mount,
+    }
 
 
 def score_lens_match(a, b):
-    score = 0
-    if a['focal'] and b['focal']:
-        if not (set(a['focal']) & set(b['focal'])):
+    """
+    Strict matching:
+    - A zoom must match another zoom with SAME min AND max focal length
+    - A prime must match another prime with SAME focal length
+    - A zoom never matches a prime (20-200mm ≠ 20mm)
+    - Aperture must match if both have it
+    - Format (DG/DC/DN) must match if both have it
+    """
+    # ── Focal length — STRICT ────────────────────────────────────────────────
+    if a['is_zoom'] != b['is_zoom']:
+        # One is zoom, other is prime → never a match
+        return 0
+
+    if a['is_zoom'] and b['is_zoom']:
+        # Both zooms: min AND max must match exactly
+        if a['zoom_min'] != b['zoom_min'] or a['zoom_max'] != b['zoom_max']:
             return 0
-        score += 40 * len(set(a['focal']) & set(b['focal']))
+        focal_score = 80
+    elif a['prime_focal'] and b['prime_focal']:
+        # Both primes: focal length must match exactly
+        if a['prime_focal'] != b['prime_focal']:
+            return 0
+        focal_score = 80
+    else:
+        # Can't determine focal — no match
+        return 0
+
+    score = focal_score
+
+    # ── Aperture — STRICT ───────────────────────────────────────────────────
     if a['aperture'] and b['aperture']:
-        if not (set(a['aperture']) & set(b['aperture'])):
-            return 0
+        if a['aperture'][0] != b['aperture'][0]:
+            return 0   # Different max aperture = different lens
         score += 30
+
+    # ── Format (DG/DC/DN) — STRICT ──────────────────────────────────────────
     if a['format'] and b['format']:
-        if not (set(a['format']) & set(b['format'])):
-            return 0
+        if not set(a['format']) & set(b['format']):
+            return 0   # DG ≠ DC ≠ DN
         score += 20
+
+    # ── Series bonus ────────────────────────────────────────────────────────
     if a['series'] and b['series']:
-        score += 15 if set(a['series']) & set(b['series']) else -10
+        if set(a['series']) & set(b['series']):
+            score += 15
+        else:
+            score -= 20  # Art ≠ Contemporary ≠ Sport
+
+    # ── Line codes bonus ────────────────────────────────────────────────────
     if a['line'] and b['line']:
         score += 5 * len(set(a['line']) & set(b['line']))
+
+    # ── Mount bonus ─────────────────────────────────────────────────────────
     if a['mount'] and b['mount']:
-        score += 10 if set(a['mount']) & set(b['mount']) else 0
+        if set(a['mount']) & set(b['mount']):
+            score += 10
+        else:
+            score -= 5  # Different mount is a hint but not disqualifying
+
     return score
 
 
@@ -163,7 +221,7 @@ def match_products(competitor_name, your_products):
             best_score = s
             best_match = your_data
             best_name  = your_name
-    if best_score >= 40:
+    if best_score >= 80:  # Must at least match focal length exactly
         return best_match.get('price'), best_match.get('availability'), best_name
     # Token fallback
     ta = set(re.findall(r'[\w.]+', competitor_name.lower()))
