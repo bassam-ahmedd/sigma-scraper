@@ -344,7 +344,11 @@ def scrape_pclub():
 
     while True:
         url  = f'{base}?page={page}' if page > 1 else base
+        # Try plain first, fall back to ZenRows if blocked
         soup = plain_get(url)
+        if not soup:
+            log.info('  PClub: plain_get failed, trying ZenRows ...')
+            soup = zenrows_get(url)
         if not soup:
             break
 
@@ -569,8 +573,16 @@ def scrape_amazon():
                 price += '.' + pf.get_text(strip=True) if pf else '.00'
             avail    = 'In Stock' if price else 'Out of Stock'
             link     = item.select_one('h2 a')
-            prod_url = 'https://www.amazon.sa' + link['href'] if link else ''
+            href     = link.get('href', '') if link else ''
+            # Amazon hrefs are like /dp/B077BWD2BB/ref=... — strip ref params
+            if href and '/dp/' in href:
+                asin_part = href.split('/dp/')[1].split('/')[0]
+                prod_url  = f'https://www.amazon.sa/dp/{asin_part}'
+            else:
+                prod_url  = 'https://www.amazon.sa' + href if href else ''
             asin     = item.get('data-asin', '')
+            if not prod_url and asin:
+                prod_url = f'https://www.amazon.sa/dp/{asin}'
             products.append({'name': name, 'price': price,
                              'availability': avail, 'url': prod_url, 'sku': asin})
 
@@ -745,7 +757,7 @@ def write_unified_sheet(sh, all_results, your_products):
     ws.update(values=[row2], range_name='A2', value_input_option='USER_ENTERED')
 
     # ── Collect all unique product names from all sources ────────────────────
-    # Use your site products as the master list, supplement with competitor names
+    # Start with your site products, then add ALL competitor products not yet covered
     all_names = list(your_products.keys())
     seen = set(n.lower() for n in all_names)
 
@@ -754,12 +766,15 @@ def write_unified_sheet(sh, all_results, your_products):
             pname = p.get('name', '').strip()
             if not pname:
                 continue
-            # Match to existing name or add new
+            # Check if this competitor product matches an existing entry
             _, _, matched_name = match_products(pname, your_products)
-            key = (matched_name or pname).lower()
-            if key not in seen:
-                seen.add(key)
-                all_names.append(matched_name or pname)
+            if matched_name:
+                # Already represented by the matched AMT product name — skip
+                continue
+            # Not on AMT site — add as its own row using competitor name
+            if pname.lower() not in seen:
+                seen.add(pname.lower())
+                all_names.append(pname)
 
     # ── Build data rows ──────────────────────────────────────────────────────
     data_rows = []
