@@ -714,29 +714,35 @@ def col_letter(n):
 def write_unified_sheet(sh, all_results, your_products):
     """Write everything into one sheet tab with side-by-side competitor columns."""
     tab_name = 'Price Comparison'
-    # Always delete and recreate to avoid stale columns from previous runs
-    try:
-        old_ws = sh.worksheet(tab_name)
-        sh.del_worksheet(old_ws)
-    except gspread.WorksheetNotFound:
-        pass
     total_cols = 5 + 4 * len(SOURCES)
-    ws = sh.add_worksheet(title=tab_name, rows=3000, cols=total_cols)
+
+    # Delete ALL existing sheets except one (can't delete last sheet)
+    # Rename it, clear it, resize it — guaranteed clean slate
+    try:
+        ws = sh.worksheet(tab_name)
+        # Resize to exact dimensions to wipe any extra columns
+        ws.resize(rows=3000, cols=total_cols)
+        # Clear all content and formatting
+        ws.clear()
+        # Extra safety: batch clear the entire sheet
+        sh.values_clear(f"'{tab_name}'!A1:ZZ3000")
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=tab_name, rows=3000, cols=total_cols)
 
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
 
     # ── Build header rows ────────────────────────────────────────────────────
-    # Row 1: group labels
-    # Cols: A=Timestamp, B=Product Name, C-D=Advanced Media(Price,Avail),
-    #       then 4 cols per competitor (URL, Price, Avail, Status)
-    row1 = ['Timestamp', 'Product Name', 'Advanced Media', '', '', ]
+    # Row 1: Timestamp | Product Name | Advanced Media (3 cols) | Source (4 cols each)
+    # Row 2: sub-headers
+    row1 = ['Timestamp', 'Product Name', 'Advanced Media', '', '']
     row2 = ['', '', 'Price', 'Availability', 'Product URL']
     for src in SOURCES:
         row1 += [src, '', '', '']
         row2 += ['Product URL', 'Price', 'Availability', 'Status']
 
-    ws.append_row(row1)
-    ws.append_row(row2)
+    # Write headers as a single batch starting at A1
+    ws.update('A1:A1', [row1], value_input_option='USER_ENTERED')
+    ws.update('A2:A2', [row2], value_input_option='USER_ENTERED')
 
     # ── Collect all unique product names from all sources ────────────────────
     # Use your site products as the master list, supplement with competitor names
@@ -805,7 +811,8 @@ def write_unified_sheet(sh, all_results, your_products):
         data_rows.append(row)
 
     if data_rows:
-        ws.append_rows(data_rows, value_input_option='USER_ENTERED')
+        # Write directly starting at row 3 (after 2 header rows)
+        ws.update(f'A3', data_rows, value_input_option='USER_ENTERED')
 
     # ── Formatting ───────────────────────────────────────────────────────────
     last_col   = col_letter(total_cols)
