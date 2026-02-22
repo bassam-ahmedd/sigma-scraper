@@ -725,7 +725,7 @@ def write_unified_sheet(sh, all_results, your_products):
         # Clear all content and formatting
         ws.clear()
         # Extra safety: batch clear the entire sheet
-        sh.values_clear(f"'{tab_name}'!A1:ZZ3000")
+        ws.batch_clear(['A1:ZZ3000'])
     except gspread.WorksheetNotFound:
         ws = sh.add_worksheet(title=tab_name, rows=3000, cols=total_cols)
 
@@ -741,8 +741,8 @@ def write_unified_sheet(sh, all_results, your_products):
         row2 += ['Product URL', 'Price', 'Availability', 'Status']
 
     # Write headers as a single batch starting at A1
-    ws.update('A1:A1', [row1], value_input_option='USER_ENTERED')
-    ws.update('A2:A2', [row2], value_input_option='USER_ENTERED')
+    ws.update(values=[row1], range_name='A1', value_input_option='USER_ENTERED')
+    ws.update(values=[row2], range_name='A2', value_input_option='USER_ENTERED')
 
     # ── Collect all unique product names from all sources ────────────────────
     # Use your site products as the master list, supplement with competitor names
@@ -812,7 +812,7 @@ def write_unified_sheet(sh, all_results, your_products):
 
     if data_rows:
         # Write directly starting at row 3 (after 2 header rows)
-        ws.update(f'A3', data_rows, value_input_option='USER_ENTERED')
+        ws.update(values=data_rows, range_name='A3', value_input_option='USER_ENTERED')
 
     # ── Formatting ───────────────────────────────────────────────────────────
     last_col   = col_letter(total_cols)
