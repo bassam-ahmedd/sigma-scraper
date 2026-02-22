@@ -679,8 +679,16 @@ def scrape_noon():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# GOOGLE SHEETS
+# GOOGLE SHEETS — single unified tab, one row per product
+# Columns: Timestamp | Product Name | AMT Price | AMT Avail |
+#          [per competitor: URL | Price | Availability | Status]
 # ══════════════════════════════════════════════════════════════════════════════
+
+SOURCES = ['Amazon SA', 'Noon', 'CameraMix', 'PClub', 'CamTime', 'LenzCamera']
+
+# Row 1: merged group headers  (Timestamp, Product Name, Advanced Media, then each competitor)
+# Row 2: sub-column headers
+# Row 3+: data
 
 def connect_sheet():
     scopes = ['https://www.googleapis.com/auth/spreadsheets',
@@ -694,76 +702,159 @@ def connect_sheet():
     return sh
 
 
-def get_or_create_tab(sh, name):
+def col_letter(n):
+    """Convert 1-based column index to A, B, ... Z, AA, AB ..."""
+    s = ''
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def write_unified_sheet(sh, all_results, your_products):
+    """Write everything into one sheet tab with side-by-side competitor columns."""
+    tab_name = 'Price Comparison'
     try:
-        return sh.worksheet(name)
+        ws = sh.worksheet(tab_name)
+        ws.clear()
     except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=name, rows=3000, cols=len(COLUMNS))
-        ws.append_row(COLUMNS)
-        ws.format('A1:K1', {
-            'backgroundColor': {'red': 0.1, 'green': 0.35, 'blue': 0.6},
-            'textFormat': {'bold': True,
-                           'foregroundColor': {'red': 1.0, 'green': 1.0, 'blue': 1.0}}
-        })
-        return ws
+        ws = sh.add_worksheet(title=tab_name, rows=3000, cols=4 + 4 * len(SOURCES))
 
-
-def build_rows(source, competitor_products, your_products):
-    rows = []
-    now  = datetime.now().strftime('%Y-%m-%d %H:%M')
-    for p in competitor_products:
-        c_price              = clean_price(str(p.get('price', '')))
-        y_price, y_avail, _ = match_products(p.get('name', ''), your_products)
-        diff = status = ''
-        if c_price and y_price:
-            d      = c_price - y_price
-            diff   = f'{d:+.2f}'
-            status = ('Cheaper than competitor' if d > 0
-                      else 'More expensive' if d < 0 else 'Same price')
-        else:
-            status = 'No match found' if not y_price else 'Price unavailable'
-        rows.append([
-            now, source,
-            p.get('name', ''), p.get('sku', ''),
-            c_price or p.get('price', ''), p.get('availability', ''),
-            y_price or '', y_avail or '',
-            diff, status, p.get('url', '')
-        ])
-    return rows
-
-
-def write_tab(sh, tab_name, rows):
-    ws = get_or_create_tab(sh, tab_name)
-    ws.clear()
-    ws.append_row(COLUMNS)
-    if rows:
-        ws.append_rows(rows, value_input_option='USER_ENTERED')
-    log.info(f'  Wrote {len(rows)} rows -> "{tab_name}"')
-
-
-def write_summary(sh, all_results, your_products):
-    ws  = get_or_create_tab(sh, 'Summary')
-    ws.clear()
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
-    ws.append_row(['Source', 'Total', 'Cheaper Than You', 'More Expensive',
-                   'Same Price', 'No Match', 'Updated'])
-    ws.format('A1:G1', {
+
+    # ── Build header rows ────────────────────────────────────────────────────
+    # Row 1: group labels
+    # Cols: A=Timestamp, B=Product Name, C-D=Advanced Media(Price,Avail),
+    #       then 4 cols per competitor (URL, Price, Avail, Status)
+    row1 = ['Timestamp', 'Product Name', 'Advanced Media', '', '', ]
+    row2 = ['', '', 'Price', 'Availability', 'Product URL']
+    for src in SOURCES:
+        row1 += [src, '', '', '']
+        row2 += ['Product URL', 'Price', 'Availability', 'Status']
+
+    ws.append_row(row1)
+    ws.append_row(row2)
+
+    # ── Collect all unique product names from all sources ────────────────────
+    # Use your site products as the master list, supplement with competitor names
+    all_names = list(your_products.keys())
+    seen = set(n.lower() for n in all_names)
+
+    for src in SOURCES:
+        for p in all_results.get(src, []):
+            pname = p.get('name', '').strip()
+            if not pname:
+                continue
+            # Match to existing name or add new
+            _, _, matched_name = match_products(pname, your_products)
+            key = (matched_name or pname).lower()
+            if key not in seen:
+                seen.add(key)
+                all_names.append(matched_name or pname)
+
+    # ── Build data rows ──────────────────────────────────────────────────────
+    data_rows = []
+    for product_name in all_names:
+        y_data  = your_products.get(product_name, {})
+        y_price = y_data.get('price', '')
+        y_avail = y_data.get('availability', '')
+
+        y_url   = y_data.get('url', '')
+        row = [now, product_name, y_price or '', y_avail or '', y_url]
+
+        for src in SOURCES:
+            # Find best matching product from this source
+            best_p     = None
+            best_score = 0
+            for p in all_results.get(src, []):
+                pname = p.get('name', '').strip()
+                if not pname:
+                    continue
+                # Direct name match first
+                if pname.lower() == product_name.lower():
+                    best_p = p
+                    break
+                # Spec-based match
+                s = score_lens_match(
+                    extract_lens_specs(product_name),
+                    extract_lens_specs(pname)
+                )
+                if s > best_score and s >= 40:
+                    best_score = s
+                    best_p     = p
+
+            if best_p:
+                c_price = clean_price(str(best_p.get('price', '')))
+                c_avail = best_p.get('availability', '')
+                c_url   = best_p.get('url', '')
+                # Status
+                if c_price and y_price:
+                    d = c_price - float(y_price)
+                    if d > 0:   status = 'Cheaper than competitor'
+                    elif d < 0: status = 'More expensive'
+                    else:       status = 'Same price'
+                else:
+                    status = 'No data'
+                row += [c_url, c_price or '', c_avail, status]
+            else:
+                row += ['', '', '', 'Not listed']
+
+        data_rows.append(row)
+
+    if data_rows:
+        ws.append_rows(data_rows, value_input_option='USER_ENTERED')
+
+    # ── Formatting ───────────────────────────────────────────────────────────
+    total_cols = 5 + 4 * len(SOURCES)
+    last_col   = col_letter(total_cols)
+
+    # Row 1 header: dark blue
+    ws.format(f'A1:{last_col}1', {
         'backgroundColor': {'red': 0.1, 'green': 0.35, 'blue': 0.6},
-        'textFormat': {'bold': True,
-                       'foregroundColor': {'red': 1.0, 'green': 1.0, 'blue': 1.0}}
+        'textFormat': {'bold': True, 'foregroundColor': {'red': 1, 'green': 1, 'blue': 1}},
+        'horizontalAlignment': 'CENTER'
     })
-    for src, prods in all_results.items():
-        rows  = build_rows(src, prods, your_products)
-        stats = {'cheaper': 0, 'expensive': 0, 'same': 0, 'no_match': 0}
-        for r in rows:
-            s = str(r[9])
-            if 'Cheaper'   in s: stats['cheaper']   += 1
-            elif 'expensive' in s: stats['expensive'] += 1
-            elif 'Same'      in s: stats['same']      += 1
-            else:                  stats['no_match']  += 1
-        ws.append_row([src, len(prods), stats['cheaper'], stats['expensive'],
-                       stats['same'], stats['no_match'], now])
-    log.info('  Summary tab updated')
+    # Row 2 subheader: lighter blue
+    ws.format(f'A2:{last_col}2', {
+        'backgroundColor': {'red': 0.6, 'green': 0.73, 'blue': 0.89},
+        'textFormat': {'bold': True},
+        'horizontalAlignment': 'CENTER'
+    })
+
+    # Color Status cells: green=cheaper, red=expensive, yellow=same
+    if data_rows:
+        requests_body = []
+        for row_idx, row in enumerate(data_rows):
+            actual_row = row_idx + 3  # 1-indexed, rows 1+2 are headers
+            for src_idx in range(len(SOURCES)):
+                status_col = 5 + src_idx * 4 + 4  # 1-indexed col of Status cell
+                status_val = row[4 + src_idx * 4 + 3] if len(row) > 4 + src_idx * 4 + 3 else ''
+                if status_val == 'Cheaper than competitor':
+                    bg = {'red': 0.2, 'green': 0.8, 'blue': 0.2}
+                elif status_val == 'More expensive':
+                    bg = {'red': 0.9, 'green': 0.2, 'blue': 0.2}
+                elif status_val == 'Same price':
+                    bg = {'red': 1.0, 'green': 0.9, 'blue': 0.2}
+                else:
+                    continue
+                requests_body.append({
+                    'repeatCell': {
+                        'range': {
+                            'sheetId'         : ws.id,
+                            'startRowIndex'   : actual_row - 1,
+                            'endRowIndex'     : actual_row,
+                            'startColumnIndex': status_col - 1,
+                            'endColumnIndex'  : status_col,
+                        },
+                        'cell': {'userEnteredFormat': {'backgroundColor': bg}},
+                        'fields': 'userEnteredFormat.backgroundColor'
+                    }
+                })
+        if requests_body:
+            sh.batch_update({'requests': requests_body})
+
+    log.info(f'  Unified sheet written: {len(data_rows)} products x {len(SOURCES)} sources')
+    return ws
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -797,9 +888,7 @@ def main():
 
     log.info('Connecting to Google Sheets ...')
     sh = connect_sheet()
-    for src, prods in all_results.items():
-        write_tab(sh, src, build_rows(src, prods, your_products))
-    write_summary(sh, all_results, your_products)
+    write_unified_sheet(sh, all_results, your_products)
 
     total = sum(len(v) for v in all_results.values())
     log.info(f'Done! {total} competitor products | {len(your_products)} your products')
