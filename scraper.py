@@ -56,7 +56,7 @@ COLUMNS = [
 # ZENROWS FETCH — handles Cloudflare + bot protection
 # ══════════════════════════════════════════════════════════════════════════════
 
-def zenrows_get(url, render_js=False, retries=2):
+def zenrows_get(url, render_js=False, retries=2, wait=5000):
     """Fetch a URL through ZenRows proxy to bypass bot protection."""
     if not ZENROWS_KEY:
         log.warning(f'  ZenRows key missing — cannot fetch {url}')
@@ -70,7 +70,7 @@ def zenrows_get(url, render_js=False, retries=2):
     }
     if render_js:
         params['js_render'] = 'true'
-        params['wait']      = '5000'
+        params['wait']      = str(wait)
 
     for attempt in range(retries):
         try:
@@ -543,10 +543,23 @@ def scrape_amazon():
             log.info(f'  Amazon page title: {title.get_text() if title else "none"}')
             break
 
-        for item in items:
-            name_el = item.select_one('h2 a span, .a-size-medium.a-color-base.a-text-normal')
-            name    = name_el.get_text(strip=True) if name_el else ''
-            if not name or 'sigma' not in name.lower():
+        for i, item in enumerate(items):
+            # Log raw HTML of first item to find correct selector
+            if i == 0:
+                log.info(f'  Amazon first item HTML:\n{str(item)[:1500]}')
+            # Try multiple Amazon name selectors
+            name_el = (
+                item.select_one('h2 a span') or
+                item.select_one('.a-size-medium.a-color-base.a-text-normal') or
+                item.select_one('.a-size-base-plus.a-color-base.a-text-normal') or
+                item.select_one('h2 span') or
+                item.select_one('[data-cy="title-recipe"] span') or
+                item.select_one('h2')
+            )
+            name = name_el.get_text(strip=True) if name_el else ''
+            if i < 3:
+                log.info(f'  Amazon item {i}: name="{name[:80]}"')
+            if not name:
                 continue
             pw      = item.select_one('.a-price-whole')
             pf      = item.select_one('.a-price-fraction')
@@ -589,27 +602,57 @@ def scrape_noon():
 
     while page_num <= 10:
         url  = base_url if page_num == 1 else f'{base_url}?page={page_num}'
-        soup = zenrows_get(url, render_js=True)
+        soup = zenrows_get(url, render_js=True, wait=10000)
         if not soup:
             break
 
+        # Noon is Next.js — find product cards by multiple strategies
         items = (
             soup.select('[data-qa="product-block"]') or
             soup.select('[class*="ProductBlock"]') or
             soup.select('[class*="product-block"]') or
-            soup.select('[class*="productContainer"]')
+            soup.select('[class*="productContainer"]') or
+            soup.select('div[class*="sc-"][class*="product"]') or
+            # Fallback: find all links to product pages and get their parent
+            [a.find_parent('div') for a in soup.select('a[href*="/p/"]') if a.find_parent('div')]
         )
+        # Deduplicate
+        seen = set()
+        unique_items = []
+        for it in items:
+            key = id(it)
+            if key not in seen:
+                seen.add(key)
+                unique_items.append(it)
+        items = unique_items
+
         log.info(f'  Noon page {page_num}: {len(items)} items')
 
         if not items:
-            log.info(f'  Noon HTML sample:\n{str(soup)[:2000]}')
+            # Log more HTML to find the product container
+            body = soup.find('body')
+            log.info(f'  Noon HTML (body):\n{str(body)[:4000] if body else str(soup)[:4000]}')
             break
 
         found = 0
         for item in items:
-            name_el  = item.select_one('[data-qa="product-name"], [class*="name"], h3, h2')
-            price_el = item.select_one('[data-qa="price-amount"], [class*="priceNow"], [class*="Price"]')
-            link_el  = item.select_one('a[href]')
+            # Name
+            name_el = (
+                item.select_one('[data-qa="product-name"]') or
+                item.select_one('[class*="productTitle"]') or
+                item.select_one('[class*="product-title"]') or
+                item.select_one('[class*="name"]') or
+                item.select_one('h3') or item.select_one('h2')
+            )
+            # Price
+            price_el = (
+                item.select_one('[data-qa="price-amount"]') or
+                item.select_one('[class*="priceNow"]') or
+                item.select_one('[class*="price-now"]') or
+                item.select_one('[class*="selling-price"]') or
+                item.select_one('strong')
+            )
+            link_el  = item.select_one('a[href*="/p/"]') or item.select_one('a[href]')
             name     = name_el.get_text(strip=True)  if name_el  else ''
             price    = price_el.get_text(strip=True) if price_el else ''
             avail    = detect_availability(item)
@@ -621,9 +664,11 @@ def scrape_noon():
                 products.append({'name': name, 'price': price,
                                  'availability': avail, 'url': prod_url, 'sku': ''})
                 found += 1
+            elif name and found < 2:
+                log.info(f'  Noon sample item (not saved): name="{name[:80]}"')
 
         log.info(f'  Noon page {page_num}: {found} Sigma products saved')
-        nxt = soup.select_one('[aria-label="Next"], [class*="nextPage"]')
+        nxt = soup.select_one('[aria-label="Next"], [class*="nextPage"], [class*="next-page"]')
         if not nxt or found == 0:
             break
         page_num += 1
