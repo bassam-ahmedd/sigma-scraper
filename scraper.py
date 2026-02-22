@@ -714,11 +714,14 @@ def col_letter(n):
 def write_unified_sheet(sh, all_results, your_products):
     """Write everything into one sheet tab with side-by-side competitor columns."""
     tab_name = 'Price Comparison'
+    # Always delete and recreate to avoid stale columns from previous runs
     try:
-        ws = sh.worksheet(tab_name)
-        ws.clear()
+        old_ws = sh.worksheet(tab_name)
+        sh.del_worksheet(old_ws)
     except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=tab_name, rows=3000, cols=4 + 4 * len(SOURCES))
+        pass
+    total_cols = 5 + 4 * len(SOURCES)
+    ws = sh.add_worksheet(title=tab_name, rows=3000, cols=total_cols)
 
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
 
@@ -805,7 +808,6 @@ def write_unified_sheet(sh, all_results, your_products):
         ws.append_rows(data_rows, value_input_option='USER_ENTERED')
 
     # ── Formatting ───────────────────────────────────────────────────────────
-    total_cols = 5 + 4 * len(SOURCES)
     last_col   = col_letter(total_cols)
 
     # Row 1 header: dark blue
