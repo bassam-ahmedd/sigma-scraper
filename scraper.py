@@ -62,14 +62,15 @@ def zenrows_get(url, render_js=False, retries=2):
         log.warning(f'  ZenRows key missing — cannot fetch {url}')
         return None
     params = {
-        'apikey'       : ZENROWS_KEY,
-        'url'          : url,
-        'render_js'    : 'true' if render_js else 'false',
-        'premium_proxy': 'true',
-        'proxy_country': 'sa',
+        'apikey'        : ZENROWS_KEY,
+        'url'           : url,
+        'antibot'       : 'true',
+        'premium_proxy' : 'true',
+        'proxy_country' : 'sa',
     }
     if render_js:
-        params['wait'] = '3000'
+        params['js_render'] = 'true'
+        params['wait']      = '5000'
 
     for attempt in range(retries):
         try:
@@ -360,7 +361,10 @@ def scrape_pclub():
             # Strategy 1: name from <a title="..."> on image link
             for a in item.select('a[title]'):
                 t = a.get('title', '').strip()
-                if t and t.lower() not in ('quick view', 'quickview', ''):
+                skip = ('quick view','quickview','add to wish list',
+                        'compare this product','add to compare',
+                        'compare','wish list','')
+                if t and t.lower() not in skip and len(t) > 10:
                     name     = t
                     prod_url = a.get('href', '')
                     break
@@ -371,7 +375,10 @@ def scrape_pclub():
                     el = item.select_one(sel)
                     if el:
                         t = el.get_text(strip=True)
-                        if t and t.lower() not in ('quick view', 'quickview', ''):
+                        skip = ('quick view','quickview','add to wish list',
+                                'compare this product','add to compare',
+                                'compare','wish list','')
+                        if t and t.lower() not in skip and len(t) > 10:
                             name     = t
                             prod_url = el.get('href', '')
                             break
@@ -380,7 +387,10 @@ def scrape_pclub():
             if not name:
                 for a in item.select('a[href*="pclub.com.sa"]'):
                     t = a.get('title', '') or a.get_text(strip=True)
-                    if t and t.lower() not in ('quick view', 'quickview', ''):
+                    skip = ('quick view','quickview','add to wish list',
+                            'compare this product','add to compare',
+                            'compare','wish list','')
+                    if t and t.lower() not in skip and len(t) > 10:
                         name     = t.strip()
                         prod_url = a.get('href', '')
                         break
