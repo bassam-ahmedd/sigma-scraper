@@ -30,4 +30,6 @@ jobs:
           echo '${{ secrets.GOOGLE_SERVICE_ACCOUNT }}' > service-account.json
 
       - name: Run scraper
+        env:
+          ZENROWS_API_KEY: ${{ secrets.ZENROWS_API_KEY }}
         run: python scraper.py
