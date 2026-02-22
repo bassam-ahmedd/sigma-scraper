@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Sigma Lens Price Comparison Scraper v4
-Key fixes:
-- CamTime: clean Arabic price text
-- CameraMix: fix name selector (finds 70 items but saves 0)
-- Your site: fix Magento selectors
-- PClub: fix WooCommerce selectors  
-- Amazon + Noon: use ScrapingAnt free API (bypasses blocks)
+Sigma Lens Price Comparison Scraper v5
+Fixes:
+- Your site: use ZenRows (Cloudflare bypass)
+- CameraMix: get name from <a title="..."> attribute, not link text
+- PClub: it's OpenCart not WooCommerce — fix selectors
+- Amazon/Noon: fix ZenRows API key environment variable reading
+- CamTime: already working, keep as-is
 """
 
 import requests
@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 import gspread
 from google.oauth2.service_account import Credentials
 from datetime import datetime
-import time, re, logging, asyncio, sys, os
+import time, re, logging, sys, os
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs')
@@ -35,6 +35,9 @@ SERVICE_ACCOUNT_FILE = os.path.join(BASE_DIR, 'service-account.json')
 GOOGLE_SHEET_NAME    = 'Sigma Price Comparison'
 YOUR_SITE_BASE       = 'https://ksa.amt.tv/brand/sigma.html'
 
+# ZenRows API key — stored as GitHub secret ZENROWS_API_KEY
+ZENROWS_KEY = os.environ.get('ZENROWS_API_KEY', '')
+
 HEADERS = {
     'User-Agent'     : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     'Accept-Language': 'en-US,en;q=0.9,ar;q=0.8',
@@ -47,6 +50,60 @@ COLUMNS = [
     'Your Price (SAR)', 'Your Availability',
     'Price Diff (SAR)', 'Status', 'Product URL'
 ]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ZENROWS FETCH — handles Cloudflare + bot protection
+# ══════════════════════════════════════════════════════════════════════════════
+
+def zenrows_get(url, render_js=False, retries=2):
+    """Fetch a URL through ZenRows proxy to bypass bot protection."""
+    if not ZENROWS_KEY:
+        log.warning(f'  ZenRows key missing — cannot fetch {url}')
+        return None
+    params = {
+        'apikey'       : ZENROWS_KEY,
+        'url'          : url,
+        'render_js'    : 'true' if render_js else 'false',
+        'premium_proxy': 'true',
+        'proxy_country': 'sa',
+    }
+    if render_js:
+        params['wait'] = '3000'
+
+    for attempt in range(retries):
+        try:
+            r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=90)
+            log.info(f'  ZenRows GET {url} -> HTTP {r.status_code}')
+            if r.status_code == 200:
+                r.encoding = r.apparent_encoding or 'utf-8'
+                return BeautifulSoup(r.text, 'lxml')
+            elif r.status_code == 422:
+                log.warning(f'  ZenRows: unprocessable URL — {r.text[:200]}')
+                return None
+            time.sleep(3)
+        except Exception as e:
+            log.warning(f'  ZenRows attempt {attempt+1} error: {e}')
+            time.sleep(3)
+    return None
+
+
+def plain_get(url, retries=3):
+    """Plain requests fetch — for sites that don't block."""
+    sess = requests.Session()
+    sess.headers.update(HEADERS)
+    for attempt in range(retries):
+        try:
+            r = sess.get(url, timeout=30)
+            log.info(f'  GET {url} -> HTTP {r.status_code} | {len(r.content)} bytes')
+            if r.status_code == 200:
+                r.encoding = r.apparent_encoding or 'utf-8'
+                return BeautifulSoup(r.text, 'lxml')
+            time.sleep(3)
+        except Exception as e:
+            log.warning(f'  Attempt {attempt+1} error: {e}')
+            time.sleep(3)
+    return None
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -107,6 +164,7 @@ def match_products(competitor_name, your_products):
             best_name  = your_name
     if best_score >= 40:
         return best_match.get('price'), best_match.get('availability'), best_name
+    # Token fallback
     ta = set(re.findall(r'[\w.]+', competitor_name.lower()))
     for your_name, your_data in your_products.items():
         tb = set(re.findall(r'[\w.]+', your_name.lower()))
@@ -120,20 +178,21 @@ def match_products(competitor_name, your_products):
 # ══════════════════════════════════════════════════════════════════════════════
 
 def clean_price(s):
-    """Extract numeric price, handles Arabic text and Ex Tax suffixes."""
+    """Extract numeric price, strips Arabic text, currency symbols, tax suffixes."""
     if not s:
         return None
-    # Remove Arabic text, currency symbols, whitespace
-    s = re.sub(r'[\u0600-\u06FF\u0750-\u077F]+', '', str(s))
-    # Keep only first price if multiple (e.g. "2,000.00 Ex Tax: 1,739")
-    s = re.split(r'[Ee]x\s*[Tt]ax|السعر بعد|بعد الضريبة', s)[0]
-    # Extract number
-    c = re.sub(r'[^\d.]', '', s.replace(',', ''))
-    parts = c.split('.')
-    if len(parts) > 2:
-        c = parts[0] + '.' + parts[1]
+    s = str(s)
+    # Remove Arabic characters
+    s = re.sub(r'[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+', ' ', s)
+    # Remove currency symbols including the ⃁ symbol used by CameraMix
+    s = re.sub(r'[^\d.,\s]', ' ', s)
+    # Take only the first number found (before any tax/second price)
+    numbers = re.findall(r'\d[\d,]*(?:\.\d+)?', s)
+    if not numbers:
+        return None
+    # Pick the largest number (usually the actual price, not a quantity)
     try:
-        return float(c) if c else None
+        return max(float(n.replace(',', '')) for n in numbers)
     except:
         return None
 
@@ -147,144 +206,66 @@ def detect_availability(tag):
     return 'Unknown'
 
 
-def get_soup(url, retries=3):
-    sess = requests.Session()
-    sess.headers.update(HEADERS)
-    for attempt in range(retries):
-        try:
-            r = sess.get(url, timeout=30)
-            log.info(f'  GET {url} -> HTTP {r.status_code} | {len(r.content)} bytes')
-            if r.status_code == 200:
-                r.encoding = r.apparent_encoding or 'utf-8'
-                return BeautifulSoup(r.text, 'lxml')
-            time.sleep(3)
-        except Exception as e:
-            log.warning(f'  Attempt {attempt+1} error: {e}')
-            time.sleep(3)
-    return None
-
-
-def log_sample_item(item, source, count, limit=3):
-    """Log raw HTML of first few items to debug selectors."""
-    if count < limit:
-        snippet = str(item)[:500]
-        log.info(f'  [{source}] raw item HTML sample:\n{snippet}\n---')
-
-
 # ══════════════════════════════════════════════════════════════════════════════
-# PLAYWRIGHT HELPER
+# YOUR SITE — ZenRows bypasses Cloudflare
 # ══════════════════════════════════════════════════════════════════════════════
 
-async def make_context(playwright):
-    browser = await playwright.chromium.launch(
-        headless=True,
-        args=['--no-sandbox','--disable-setuid-sandbox',
-              '--disable-dev-shm-usage',
-              '--disable-blink-features=AutomationControlled']
-    )
-    ctx = await browser.new_context(
-        user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        locale='en-US',
-        viewport={'width': 1366, 'height': 768},
-        extra_http_headers={'Accept-Language': 'en-US,en;q=0.9'}
-    )
-    await ctx.add_init_script(
-        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
-    )
-    return browser, ctx
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# YOUR SITE — Playwright + dump raw HTML to find correct selectors
-# ══════════════════════════════════════════════════════════════════════════════
-
-async def _your_site_async():
-    from playwright.async_api import async_playwright
+def scrape_your_site():
     log.info('Scraping YOUR site: ksa.amt.tv ...')
     products = {}
 
-    async with async_playwright() as p:
-        browser, ctx = await make_context(p)
-        pg = await ctx.new_page()
+    if not ZENROWS_KEY:
+        log.warning('  Your site: ZENROWS_API_KEY not set — skipping')
+        return products
 
-        try:
-            await pg.goto(YOUR_SITE_BASE, wait_until='domcontentloaded', timeout=40000)
-            await asyncio.sleep(4)
-            html = await pg.content()
-            soup = BeautifulSoup(html, 'lxml')
+    page = 1
+    while True:
+        url  = f'{YOUR_SITE_BASE}?p={page}' if page > 1 else YOUR_SITE_BASE
+        soup = zenrows_get(url, render_js=False)
+        if not soup:
+            break
 
-            # Log page title + first 2000 chars to identify correct selectors
-            title = soup.select_one('title')
-            log.info(f'  Your site title: {title.get_text() if title else "none"}')
-            body_snippet = soup.get_text()[:500]
-            log.info(f'  Your site body text snippet: {body_snippet}')
+        items = soup.select('.product-item, .item.product, li.product-item')
+        if not items:
+            log.info(f'  Your site page {page}: no items found, stopping')
+            break
 
-            # Try many Magento selector variations
-            selectors_to_try = [
-                '.product-item',
-                '.item.product.product-item',
-                '.products-grid .item',
-                '.product-items .item',
-                'li.product-item',
-                '[data-product-id]',
-                '.product-card',
-                '.product',
-            ]
+        for item in items:
+            name_el = (
+                item.select_one('.product-item-name a') or
+                item.select_one('a.product-item-link') or
+                item.select_one('.product-name a') or
+                item.select_one('h2 a') or
+                item.select_one('h3 a')
+            )
+            price_el = (
+                item.select_one('[data-price-type="finalPrice"] .price') or
+                item.select_one('.special-price .price') or
+                item.select_one('.price-box .price') or
+                item.select_one('.price')
+            )
+            name     = name_el.get_text(strip=True) if name_el else ''
+            prod_url = name_el.get('href', '')       if name_el else ''
+            price    = clean_price(price_el.get_text(strip=True) if price_el else '')
+            avail    = detect_availability(item)
+            if avail == 'Unknown':
+                avail = 'In Stock'
+            if name:
+                products[name] = {'price': price, 'availability': avail, 'url': prod_url}
 
-            items = []
-            for sel in selectors_to_try:
-                items = soup.select(sel)
-                if items:
-                    log.info(f'  Your site: selector "{sel}" found {len(items)} items')
-                    break
-
-            if not items:
-                # Log raw HTML chunk to diagnose
-                log.info(f'  Your site HTML (first 3000 chars):\n{html[:3000]}')
-            else:
-                for i, item in enumerate(items):
-                    log_sample_item(item, 'YOUR SITE', i)
-
-                    # Try all possible name selectors
-                    name_el = (
-                        item.select_one('.product-item-name a') or
-                        item.select_one('.product-name a') or
-                        item.select_one('a.product-item-link') or
-                        item.select_one('[class*="product-name"] a') or
-                        item.select_one('h2 a') or item.select_one('h3 a') or
-                        item.select_one('a[href*="sigma"]')
-                    )
-                    price_el = (
-                        item.select_one('[data-price-type="finalPrice"] .price') or
-                        item.select_one('.special-price .price') or
-                        item.select_one('.price-box .price') or
-                        item.select_one('.price') or
-                        item.select_one('[class*="price"]')
-                    )
-                    name     = name_el.get_text(strip=True) if name_el else ''
-                    prod_url = name_el.get('href', '')       if name_el else ''
-                    price    = clean_price(price_el.get_text(strip=True) if price_el else '')
-                    avail    = detect_availability(item)
-                    if avail == 'Unknown':
-                        avail = 'In Stock'
-                    if name:
-                        products[name] = {'price': price, 'availability': avail, 'url': prod_url}
-
-        except Exception as e:
-            log.error(f'  Your site error: {e}')
-        finally:
-            await browser.close()
+        log.info(f'  Your site page {page}: {len(items)} products')
+        if not soup.select_one('a.next, .pages-item-next a, [title="Next"]'):
+            break
+        page += 1
+        time.sleep(2)
 
     log.info(f'  YOUR site total: {len(products)} products')
     return products
 
 
-def scrape_your_site():
-    return asyncio.run(_your_site_async())
-
-
 # ══════════════════════════════════════════════════════════════════════════════
-# CAMERAMIX — OpenCart: finds 70 items but saves 0 → log raw HTML to fix
+# CAMERAMIX — Fix: get name from <a title="..."> not link text
+# The product name is in the title attribute of the product image link
 # ══════════════════════════════════════════════════════════════════════════════
 
 def scrape_cameramix():
@@ -295,55 +276,50 @@ def scrape_cameramix():
 
     while True:
         url  = f'{base}&page={page}' if page > 1 else base
-        soup = get_soup(url)
+        soup = plain_get(url)
         if not soup:
             break
 
         items = soup.select('.product-layout, .product-thumb')
         log.info(f'  CameraMix page {page}: {len(items)} items')
+        if not items:
+            break
 
-        for i, item in enumerate(items):
-            # Log raw HTML of first 3 items to find correct selectors
-            log_sample_item(item, 'CameraMix', i)
+        for item in items:
+            # The product name is in the title attribute of the product image anchor
+            # e.g. <a title="Sigma 105mm f/1.4 DG HSM Art Lens for Canon EF">
+            link_el = item.select_one('a.product-image, a[title*="Sigma"], a[title*="sigma"]')
+            name    = ''
+            prod_url = ''
+            if link_el:
+                name     = link_el.get('title', '').strip()
+                prod_url = link_el.get('href', '').strip()
 
-            # Try every possible name location in OpenCart
-            name_el = (
-                item.select_one('.caption h4 a') or
-                item.select_one('.caption h3 a') or
-                item.select_one('.caption h2 a') or
-                item.select_one('.name a') or
-                item.select_one('h4 a') or
-                item.select_one('h3 a') or
-                item.select_one('a[href*="product_id"]') or
-                item.select_one('.product-name a') or
-                item.select_one('a')  # absolute last resort: first link
-            )
+            # Fallback: try h4 text if title not found
+            if not name:
+                h4 = item.select_one('h4 a, h3 a, .name a')
+                if h4:
+                    name     = h4.get_text(strip=True)
+                    prod_url = h4.get('href', '')
 
+            # Price
             price_el = (
                 item.select_one('.price-new') or
                 item.select_one('.price-normal') or
-                item.select_one('.price') or
-                item.select_one('[class*="price"]')
+                item.select_one('.price')
             )
-
-            name  = name_el.get_text(strip=True)  if name_el  else ''
-            price = price_el.get_text(strip=True) if price_el else ''
-            price = re.split(r'[Ee]x\s*[Tt]ax|السعر|الضريبة', price)[0].strip()
-
-            log.info(f'  CameraMix item {i}: name="{name}" price="{price}"')
+            raw_price = price_el.get_text(strip=True) if price_el else ''
+            price     = clean_price(raw_price)
 
             avail = detect_availability(item)
             if avail == 'Unknown' and price:
                 avail = 'In Stock'
-            link     = item.select_one('a[href*="product"]')
-            prod_url = link.get('href', '') if link else ''
 
-            if name:
+            # Skip "Quick view" text items and empty names
+            if name and name.lower() not in ('quick view', 'quickview', ''):
                 products.append({'name': name, 'price': price,
                                  'availability': avail, 'url': prod_url, 'sku': ''})
 
-        if not items:
-            break
         nxt = soup.select_one('ul.pagination li.active + li a, [aria-label="Next"]')
         if not nxt:
             break
@@ -355,7 +331,79 @@ def scrape_cameramix():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# CAMTIME — Working! Just fix price cleaning
+# PCLUB — It's OpenCart (journal theme), not WooCommerce
+# Fix selectors based on HTML dump showing oc20 class and Journal theme
+# ══════════════════════════════════════════════════════════════════════════════
+
+def scrape_pclub():
+    log.info('Scraping PClub ...')
+    products = []
+    page     = 1
+    base     = 'https://pclub.com.sa/sigma-2-33'
+
+    while True:
+        url  = f'{base}?page={page}' if page > 1 else base
+        soup = plain_get(url)
+        if not soup:
+            break
+
+        # OpenCart Journal theme product cards
+        items = (
+            soup.select('.product-layout') or
+            soup.select('.product-thumb') or
+            soup.select('[class*="product-layout"]')
+        )
+        log.info(f'  PClub page {page}: {len(items)} items')
+
+        if not items:
+            # Log a snippet to help debug
+            log.info(f'  PClub HTML snippet:\n{str(soup)[:2000]}')
+            break
+
+        for item in items:
+            # OpenCart Journal: name is in <a title="..."> on the image
+            link_el  = item.select_one('a.product-image, a[title*="Sigma"], a[title*="sigma"], a[title]')
+            name     = ''
+            prod_url = ''
+            if link_el:
+                name     = link_el.get('title', '').strip()
+                prod_url = link_el.get('href', '').strip()
+
+            # Fallback to h4 text
+            if not name:
+                h_el = item.select_one('h4 a, h3 a, .name a, .product-name a')
+                if h_el:
+                    name     = h_el.get_text(strip=True)
+                    prod_url = h_el.get('href', '')
+
+            price_el = (
+                item.select_one('.price-new') or
+                item.select_one('.price-normal') or
+                item.select_one('.price')
+            )
+            raw_price = price_el.get_text(strip=True) if price_el else ''
+            price     = clean_price(raw_price)
+
+            avail = detect_availability(item)
+            if avail == 'Unknown' and price:
+                avail = 'In Stock'
+
+            if name and name.lower() not in ('quick view', 'quickview', ''):
+                products.append({'name': name, 'price': price,
+                                 'availability': avail, 'url': prod_url, 'sku': ''})
+
+        nxt = soup.select_one('ul.pagination li.active + li a, [aria-label="Next"]')
+        if not nxt:
+            break
+        page += 1
+        time.sleep(1.5)
+
+    log.info(f'  PClub total: {len(products)}')
+    return products
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CAMTIME — Working fine, just keep price cleaning
 # ══════════════════════════════════════════════════════════════════════════════
 
 def scrape_camtime():
@@ -366,12 +414,14 @@ def scrape_camtime():
 
     while True:
         url  = f'{base}&page={page}' if page > 1 else base
-        soup = get_soup(url)
+        soup = plain_get(url)
         if not soup:
             break
 
         items = soup.select('.product-layout, .product-thumb')
         log.info(f'  CamTime page {page}: {len(items)} items')
+        if not items:
+            break
 
         for item in items:
             name_el = (
@@ -386,21 +436,16 @@ def scrape_camtime():
                 item.select_one('.price')
             )
             name  = name_el.get_text(strip=True)  if name_el  else ''
-            raw_price = price_el.get_text(strip=True) if price_el else ''
-            price = clean_price(raw_price)  # clean_price now handles Arabic text
-
+            price = clean_price(price_el.get_text(strip=True) if price_el else '')
             avail = detect_availability(item)
             if avail == 'Unknown' and price:
                 avail = 'In Stock'
             link     = item.select_one('a[href]')
             prod_url = link.get('href', '') if link else ''
-
             if name:
                 products.append({'name': name, 'price': price,
                                  'availability': avail, 'url': prod_url, 'sku': ''})
 
-        if not items:
-            break
         nxt = soup.select_one('ul.pagination li.active + li a, [aria-label="Next"]')
         if not nxt:
             break
@@ -412,256 +457,7 @@ def scrape_camtime():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# PCLUB — Playwright + dump HTML to find correct selectors
-# ══════════════════════════════════════════════════════════════════════════════
-
-async def _pclub_async():
-    from playwright.async_api import async_playwright
-    log.info('Scraping PClub (Playwright) ...')
-    products = []
-
-    async with async_playwright() as p:
-        browser, ctx = await make_context(p)
-        pg   = await ctx.new_page()
-        page = 1
-
-        while True:
-            url = f'https://pclub.com.sa/sigma-2-33/page/{page}/' if page > 1 else 'https://pclub.com.sa/sigma-2-33'
-            try:
-                await pg.goto(url, wait_until='domcontentloaded', timeout=40000)
-                await asyncio.sleep(4)
-                # Scroll to load lazy content
-                await pg.evaluate('window.scrollTo(0, document.body.scrollHeight)')
-                await asyncio.sleep(2)
-
-                html = await pg.content()
-                soup = BeautifulSoup(html, 'lxml')
-
-                # Log page title
-                title = soup.select_one('title')
-                log.info(f'  PClub title: {title.get_text() if title else "none"}')
-
-                # Try many WooCommerce selector variations
-                selectors_to_try = [
-                    'li.product',
-                    '.product-item',
-                    '.wc-block-grid__product',
-                    'ul.products li',
-                    '.products .product',
-                    '[class*="product_wrap"]',
-                    'article.product',
-                    '.product-small',
-                    '.product-grid-item',
-                    '.col-inner',
-                ]
-
-                items = []
-                for sel in selectors_to_try:
-                    items = soup.select(sel)
-                    if items:
-                        log.info(f'  PClub: selector "{sel}" found {len(items)} items')
-                        break
-
-                if not items:
-                    # Log raw HTML to diagnose
-                    log.info(f'  PClub HTML (first 3000 chars):\n{html[:3000]}')
-                    break
-
-                for i, item in enumerate(items):
-                    log_sample_item(item, 'PClub', i)
-
-                    name_el = (
-                        item.select_one('.woocommerce-loop-product__title') or
-                        item.select_one('.product-title') or
-                        item.select_one('h2.name') or
-                        item.select_one('h2') or item.select_one('h3') or
-                        item.select_one('[class*="title"]')
-                    )
-                    price_el = (
-                        item.select_one('.price ins .woocommerce-Price-amount bdi') or
-                        item.select_one('.price .woocommerce-Price-amount bdi') or
-                        item.select_one('.woocommerce-Price-amount bdi') or
-                        item.select_one('.woocommerce-Price-amount') or
-                        item.select_one('.price') or
-                        item.select_one('[class*="price"]')
-                    )
-                    name  = name_el.get_text(strip=True)  if name_el  else ''
-                    price = price_el.get_text(strip=True) if price_el else ''
-                    log.info(f'  PClub item {i}: name="{name}" price="{price}"')
-
-                    avail = detect_availability(item)
-                    if avail == 'Unknown' and price:
-                        avail = 'In Stock'
-                    link     = item.select_one('a[href]')
-                    prod_url = link.get('href', '') if link else ''
-                    if name:
-                        products.append({'name': name, 'price': price,
-                                         'availability': avail, 'url': prod_url, 'sku': ''})
-
-                nxt = soup.select_one('a.next, .next.page-numbers, a[rel="next"]')
-                if not nxt:
-                    break
-                page += 1
-                await asyncio.sleep(2)
-
-            except Exception as e:
-                log.error(f'  PClub error on page {page}: {e}')
-                break
-
-        await browser.close()
-
-    log.info(f'  PClub total: {len(products)}')
-    return products
-
-
-def scrape_pclub():
-    return asyncio.run(_pclub_async())
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# AMAZON — Use Zenrows free proxy API (bypasses bot detection completely)
-# Sign up free at https://www.zenrows.com → get API key → add as GitHub secret
-# ══════════════════════════════════════════════════════════════════════════════
-
-def scrape_amazon():
-    log.info('Scraping Amazon SA ...')
-    products = []
-
-    api_key = os.environ.get('ZENROWS_API_KEY', '')
-    if not api_key:
-        log.warning('  Amazon: ZENROWS_API_KEY not set — skipping. Add it as a GitHub secret.')
-        return products
-
-    target   = 'https://www.amazon.sa/s?srs=18096756031&rh=p_89%3ASigma&language=en_AE'
-    page_num = 1
-
-    while True:
-        url    = target if page_num == 1 else f'{target}&page={page_num}'
-        params = {
-            'apikey'          : api_key,
-            'url'             : url,
-            'render_js'       : 'false',
-            'premium_proxy'   : 'true',
-            'proxy_country'   : 'sa',
-        }
-        try:
-            r    = requests.get('https://api.zenrows.com/v1/', params=params, timeout=60)
-            log.info(f'  Amazon page {page_num}: HTTP {r.status_code}')
-            if r.status_code != 200:
-                break
-            soup  = BeautifulSoup(r.text, 'lxml')
-            items = soup.select('[data-component-type="s-search-result"]')
-            log.info(f'  Amazon page {page_num}: {len(items)} results')
-            if not items:
-                break
-
-            for item in items:
-                name_el = item.select_one('h2 a span, .a-size-medium.a-color-base.a-text-normal')
-                name    = name_el.get_text(strip=True) if name_el else ''
-                if not name or 'sigma' not in name.lower():
-                    continue
-                pw      = item.select_one('.a-price-whole')
-                pf      = item.select_one('.a-price-fraction')
-                price   = ''
-                if pw:
-                    price = pw.get_text(strip=True).replace(',','').replace('.','')
-                    price += '.' + pf.get_text(strip=True) if pf else '.00'
-                avail    = 'In Stock' if price else 'Out of Stock'
-                link     = item.select_one('h2 a')
-                prod_url = 'https://www.amazon.sa' + link['href'] if link else ''
-                asin     = item.get('data-asin', '')
-                products.append({'name': name, 'price': price,
-                                 'availability': avail, 'url': prod_url, 'sku': asin})
-
-            nxt = soup.select_one('.s-pagination-next:not(.s-pagination-disabled)')
-            if not nxt or not nxt.get('href'):
-                break
-            page_num += 1
-            time.sleep(2)
-
-        except Exception as e:
-            log.error(f'  Amazon error: {e}')
-            break
-
-    log.info(f'  Amazon total: {len(products)}')
-    return products
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# NOON — Use Zenrows free proxy API
-# ══════════════════════════════════════════════════════════════════════════════
-
-def scrape_noon():
-    log.info('Scraping Noon ...')
-    products = []
-
-    api_key = os.environ.get('ZENROWS_API_KEY', '')
-    if not api_key:
-        log.warning('  Noon: ZENROWS_API_KEY not set — skipping. Add it as a GitHub secret.')
-        return products
-
-    base_url = 'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/'
-    page_num = 1
-
-    while page_num <= 10:
-        url    = base_url if page_num == 1 else f'{base_url}?page={page_num}'
-        params = {
-            'apikey'       : api_key,
-            'url'          : url,
-            'render_js'    : 'true',   # Noon is React — needs JS rendering
-            'wait'         : '3000',   # wait 3s for JS to render
-            'premium_proxy': 'true',
-        }
-        try:
-            r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=90)
-            log.info(f'  Noon page {page_num}: HTTP {r.status_code}')
-            if r.status_code != 200:
-                break
-            soup  = BeautifulSoup(r.text, 'lxml')
-            items = (
-                soup.select('[data-qa="product-block"]') or
-                soup.select('[class*="ProductBlock"]') or
-                soup.select('[class*="product-block"]')
-            )
-            log.info(f'  Noon page {page_num}: {len(items)} items')
-            if not items:
-                log.info(f'  Noon HTML sample:\n{r.text[:2000]}')
-                break
-
-            found = 0
-            for item in items:
-                name_el  = item.select_one('[data-qa="product-name"], [class*="name"], h3, h2')
-                price_el = item.select_one('[data-qa="price-amount"], [class*="priceNow"], [class*="Price"]')
-                link_el  = item.select_one('a[href]')
-                name     = name_el.get_text(strip=True)  if name_el  else ''
-                price    = price_el.get_text(strip=True) if price_el else ''
-                avail    = detect_availability(item)
-                if avail == 'Unknown' and price:
-                    avail = 'In Stock'
-                href     = link_el.get('href','') if link_el else ''
-                prod_url = href if href.startswith('http') else 'https://www.noon.com' + href
-                if name and 'sigma' in name.lower():
-                    products.append({'name': name, 'price': price,
-                                     'availability': avail, 'url': prod_url, 'sku': ''})
-                    found += 1
-
-            log.info(f'  Noon page {page_num}: {found} Sigma products saved')
-            nxt = soup.select_one('[aria-label="Next"], [class*="nextPage"]')
-            if not nxt or found == 0:
-                break
-            page_num += 1
-            time.sleep(2)
-
-        except Exception as e:
-            log.error(f'  Noon error: {e}')
-            break
-
-    log.info(f'  Noon total: {len(products)}')
-    return products
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# LENZCAMERA — Shopify API (working fine)
+# LENZCAMERA — Shopify API (working perfectly)
 # ══════════════════════════════════════════════════════════════════════════════
 
 def scrape_lenzcamera():
@@ -678,11 +474,11 @@ def scrape_lenzcamera():
             for item in data:
                 v = (item.get('variants') or [{}])[0]
                 products.append({
-                    'name'        : item.get('title',''),
-                    'price'       : v.get('price',''),
+                    'name'        : item.get('title', ''),
+                    'price'       : v.get('price', ''),
                     'availability': 'In Stock' if v.get('available') else 'Out of Stock',
-                    'url'         : 'https://lenzcamera.com/products/' + item.get('handle',''),
-                    'sku'         : v.get('sku','')
+                    'url'         : 'https://lenzcamera.com/products/' + item.get('handle', ''),
+                    'sku'         : v.get('sku', '')
                 })
             log.info(f'  LenzCamera page {page}: {len(data)} items')
             if len(data) < 250:
@@ -693,6 +489,125 @@ def scrape_lenzcamera():
             log.error(f'  LenzCamera error: {e}')
             break
     log.info(f'  LenzCamera total: {len(products)}')
+    return products
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# AMAZON — ZenRows (bypasses all bot protection)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def scrape_amazon():
+    log.info('Scraping Amazon SA ...')
+    products = []
+
+    if not ZENROWS_KEY:
+        log.warning('  Amazon: ZENROWS_API_KEY secret not found — skipping')
+        return products
+
+    log.info(f'  Amazon: ZenRows key found (length={len(ZENROWS_KEY)})')
+    page_num = 1
+    base     = 'https://www.amazon.sa/s?srs=18096756031&rh=p_89%3ASigma&language=en_AE'
+
+    while True:
+        url  = base if page_num == 1 else f'{base}&page={page_num}'
+        soup = zenrows_get(url, render_js=False)
+        if not soup:
+            break
+
+        items = soup.select('[data-component-type="s-search-result"]')
+        log.info(f'  Amazon page {page_num}: {len(items)} results')
+        if not items:
+            title = soup.select_one('title')
+            log.info(f'  Amazon page title: {title.get_text() if title else "none"}')
+            break
+
+        for item in items:
+            name_el = item.select_one('h2 a span, .a-size-medium.a-color-base.a-text-normal')
+            name    = name_el.get_text(strip=True) if name_el else ''
+            if not name or 'sigma' not in name.lower():
+                continue
+            pw      = item.select_one('.a-price-whole')
+            pf      = item.select_one('.a-price-fraction')
+            price   = ''
+            if pw:
+                price = pw.get_text(strip=True).replace(',','').replace('.','')
+                price += '.' + pf.get_text(strip=True) if pf else '.00'
+            avail    = 'In Stock' if price else 'Out of Stock'
+            link     = item.select_one('h2 a')
+            prod_url = 'https://www.amazon.sa' + link['href'] if link else ''
+            asin     = item.get('data-asin', '')
+            products.append({'name': name, 'price': price,
+                             'availability': avail, 'url': prod_url, 'sku': asin})
+
+        nxt = soup.select_one('.s-pagination-next:not(.s-pagination-disabled)')
+        if not nxt or not nxt.get('href'):
+            break
+        page_num += 1
+        time.sleep(2)
+
+    log.info(f'  Amazon total: {len(products)}')
+    return products
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# NOON — ZenRows with JS rendering (React app)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def scrape_noon():
+    log.info('Scraping Noon ...')
+    products = []
+
+    if not ZENROWS_KEY:
+        log.warning('  Noon: ZENROWS_API_KEY secret not found — skipping')
+        return products
+
+    log.info(f'  Noon: ZenRows key found (length={len(ZENROWS_KEY)})')
+    base_url = 'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/'
+    page_num = 1
+
+    while page_num <= 10:
+        url  = base_url if page_num == 1 else f'{base_url}?page={page_num}'
+        soup = zenrows_get(url, render_js=True)
+        if not soup:
+            break
+
+        items = (
+            soup.select('[data-qa="product-block"]') or
+            soup.select('[class*="ProductBlock"]') or
+            soup.select('[class*="product-block"]') or
+            soup.select('[class*="productContainer"]')
+        )
+        log.info(f'  Noon page {page_num}: {len(items)} items')
+
+        if not items:
+            log.info(f'  Noon HTML sample:\n{str(soup)[:2000]}')
+            break
+
+        found = 0
+        for item in items:
+            name_el  = item.select_one('[data-qa="product-name"], [class*="name"], h3, h2')
+            price_el = item.select_one('[data-qa="price-amount"], [class*="priceNow"], [class*="Price"]')
+            link_el  = item.select_one('a[href]')
+            name     = name_el.get_text(strip=True)  if name_el  else ''
+            price    = price_el.get_text(strip=True) if price_el else ''
+            avail    = detect_availability(item)
+            if avail == 'Unknown' and price:
+                avail = 'In Stock'
+            href     = link_el.get('href', '') if link_el else ''
+            prod_url = href if href.startswith('http') else 'https://www.noon.com' + href
+            if name and 'sigma' in name.lower():
+                products.append({'name': name, 'price': price,
+                                 'availability': avail, 'url': prod_url, 'sku': ''})
+                found += 1
+
+        log.info(f'  Noon page {page_num}: {found} Sigma products saved')
+        nxt = soup.select_one('[aria-label="Next"], [class*="nextPage"]')
+        if not nxt or found == 0:
+            break
+        page_num += 1
+        time.sleep(2)
+
+    log.info(f'  Noon total: {len(products)}')
     return products
 
 
@@ -730,8 +645,8 @@ def build_rows(source, competitor_products, your_products):
     rows = []
     now  = datetime.now().strftime('%Y-%m-%d %H:%M')
     for p in competitor_products:
-        c_price              = clean_price(p.get('price'))
-        y_price, y_avail, _ = match_products(p.get('name',''), your_products)
+        c_price              = clean_price(str(p.get('price', '')))
+        y_price, y_avail, _ = match_products(p.get('name', ''), your_products)
         diff = status = ''
         if c_price and y_price:
             d      = c_price - y_price
@@ -742,10 +657,10 @@ def build_rows(source, competitor_products, your_products):
             status = 'No match found' if not y_price else 'Price unavailable'
         rows.append([
             now, source,
-            p.get('name',''), p.get('sku',''),
-            c_price or p.get('price',''), p.get('availability',''),
+            p.get('name', ''), p.get('sku', ''),
+            c_price or p.get('price', ''), p.get('availability', ''),
             y_price or '', y_avail or '',
-            diff, status, p.get('url','')
+            diff, status, p.get('url', '')
         ])
     return rows
 
@@ -763,8 +678,8 @@ def write_summary(sh, all_results, your_products):
     ws  = get_or_create_tab(sh, 'Summary')
     ws.clear()
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
-    ws.append_row(['Source','Total','Cheaper Than You','More Expensive',
-                   'Same Price','No Match','Updated'])
+    ws.append_row(['Source', 'Total', 'Cheaper Than You', 'More Expensive',
+                   'Same Price', 'No Match', 'Updated'])
     ws.format('A1:G1', {
         'backgroundColor': {'red': 0.1, 'green': 0.35, 'blue': 0.6},
         'textFormat': {'bold': True,
@@ -772,7 +687,7 @@ def write_summary(sh, all_results, your_products):
     })
     for src, prods in all_results.items():
         rows  = build_rows(src, prods, your_products)
-        stats = {'cheaper':0,'expensive':0,'same':0,'no_match':0}
+        stats = {'cheaper': 0, 'expensive': 0, 'same': 0, 'no_match': 0}
         for r in rows:
             s = str(r[9])
             if 'Cheaper'   in s: stats['cheaper']   += 1
@@ -789,9 +704,10 @@ def write_summary(sh, all_results, your_products):
 # ══════════════════════════════════════════════════════════════════════════════
 
 def main():
-    log.info('='*55)
+    log.info('=' * 55)
     log.info(f'Scrape run started: {datetime.now():%Y-%m-%d %H:%M:%S}')
-    log.info('='*55)
+    log.info(f'ZenRows key present: {bool(ZENROWS_KEY)}')
+    log.info('=' * 55)
 
     your_products = scrape_your_site()
 
