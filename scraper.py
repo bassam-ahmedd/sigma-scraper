@@ -347,48 +347,60 @@ def scrape_pclub():
         if not soup:
             break
 
-        # OpenCart Journal theme product cards
-        items = (
-            soup.select('.product-layout') or
-            soup.select('.product-thumb') or
-            soup.select('[class*="product-layout"]')
-        )
+        items = soup.select('.product-layout, .product-thumb')
         log.info(f'  PClub page {page}: {len(items)} items')
 
         if not items:
-            # Log a snippet to help debug
-            log.info(f'  PClub HTML snippet:\n{str(soup)[:2000]}')
             break
 
         for item in items:
-            # OpenCart Journal: name is in <a title="..."> on the image
-            link_el  = item.select_one('a.product-image, a[title*="Sigma"], a[title*="sigma"], a[title]')
             name     = ''
             prod_url = ''
-            if link_el:
-                name     = link_el.get('title', '').strip()
-                prod_url = link_el.get('href', '').strip()
 
-            # Fallback to h4 text
+            # Strategy 1: name from <a title="..."> on image link
+            for a in item.select('a[title]'):
+                t = a.get('title', '').strip()
+                if t and t.lower() not in ('quick view', 'quickview', ''):
+                    name     = t
+                    prod_url = a.get('href', '')
+                    break
+
+            # Strategy 2: name from h4/h3/h2 link text
             if not name:
-                h_el = item.select_one('h4 a, h3 a, .name a, .product-name a')
-                if h_el:
-                    name     = h_el.get_text(strip=True)
-                    prod_url = h_el.get('href', '')
+                for sel in ['h4 a', 'h3 a', 'h2 a', '.name a', '.product-name a']:
+                    el = item.select_one(sel)
+                    if el:
+                        t = el.get_text(strip=True)
+                        if t and t.lower() not in ('quick view', 'quickview', ''):
+                            name     = t
+                            prod_url = el.get('href', '')
+                            break
+
+            # Strategy 3: any link whose href contains the site domain
+            if not name:
+                for a in item.select('a[href*="pclub.com.sa"]'):
+                    t = a.get('title', '') or a.get_text(strip=True)
+                    if t and t.lower() not in ('quick view', 'quickview', ''):
+                        name     = t.strip()
+                        prod_url = a.get('href', '')
+                        break
 
             price_el = (
                 item.select_one('.price-new') or
                 item.select_one('.price-normal') or
                 item.select_one('.price')
             )
-            raw_price = price_el.get_text(strip=True) if price_el else ''
-            price     = clean_price(raw_price)
+            price = clean_price(price_el.get_text(strip=True) if price_el else '')
 
             avail = detect_availability(item)
             if avail == 'Unknown' and price:
                 avail = 'In Stock'
 
-            if name and name.lower() not in ('quick view', 'quickview', ''):
+            # Log first few to verify
+            if len(products) < 3:
+                log.info(f'  PClub sample -> name="{name}" price="{price}"')
+
+            if name:
                 products.append({'name': name, 'price': price,
                                  'availability': avail, 'url': prod_url, 'sku': ''})
 
