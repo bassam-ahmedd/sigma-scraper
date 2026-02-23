@@ -1063,6 +1063,9 @@ def write_summary_tab(sh, all_results, your_products):
     })
 
     rows = []
+    # First row: your own site
+    rows.append(['Advanced Media (Your Site)', len(your_products), '-', '-', '-', '-', now])
+
     for src in SOURCES:
         prods   = all_results.get(src, [])
         cheaper = expensive = same = not_listed = 0
