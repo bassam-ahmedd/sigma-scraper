@@ -45,6 +45,7 @@ HEADERS = {
 
 # ── Sources list (order = column order in sheet) ──────────────────────────────
 SOURCES = ['Amazon SA', 'Noon', 'CameraMix', 'PClub', 'CamTime', 'LenzCamera', 'CameraBox']
+COLS_PER_SOURCE = 5   # URL, Price, Availability, Price Diff, Status
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -788,8 +789,8 @@ def scrape_camerabox():
                 soup = BeautifulSoup(r.text, 'html.parser')
 
                 # Find salla-product-card using find_all (not select)
-                cards = soup.find_all('salla-product-card')
-                log.info(f'  CameraBox salla-product-card: {len(cards)} found')
+                cards = soup.find_all('custom-salla-product-card')
+                log.info(f'  CameraBox custom-salla-product-card: {len(cards)} found')
 
                 if not cards:
                     # Log all unique tag names to find the right element
@@ -830,7 +831,8 @@ def scrape_camerabox():
                         if prod_url and not prod_url.startswith('http'):
                             prod_url = 'https://camerabox.com.sa' + prod_url
 
-                        log.info(f'  CameraBox card attrs: {dict(list(card.attrs.items())[:8])}')
+                        if products == [] or len(products) < 2:
+                        log.info(f'  CameraBox card attrs: {dict(card.attrs)}')
                         if not name or not is_lens(name):
                             continue
                         products.append({'name': name, 'price': str(price),
