@@ -324,6 +324,7 @@ def scrape_your_site():
             break
         items = soup.select('.product-item, .item.product, li.product-item')
         if not items:
+            log.info(f'  Your site page {page}: no items found')
             break
         for item in items:
             name_el = (
@@ -344,9 +345,13 @@ def scrape_your_site():
             avail    = detect_availability(item)
             if avail == 'Unknown':
                 avail = 'In Stock'
-            if name and is_lens(name):
+            # Log first 3 to debug
+            if len(products) < 3:
+                log.info(f'  Your site item: name="{name}" is_lens={is_lens(name)}')
+            # Accept anything from your own site — already curated as Sigma lenses
+            if name:
                 products[name] = {'price': price, 'availability': avail, 'url': prod_url}
-        log.info(f'  Your site page {page}: {len(items)} products')
+        log.info(f'  Your site page {page}: {len(items)} items, {len(products)} total so far')
         if not soup.select_one('a.next, .pages-item-next a, [title="Next"]'):
             break
         page += 1
@@ -695,41 +700,57 @@ def scrape_camerabox():
     products = []
     page     = 1
     base     = 'https://camerabox.com.sa/en/search?q=sigma'
+
     while True:
         url  = f'{base}&page={page}' if page > 1 else base
-        soup = plain_get(url)
+
+        # CameraBox uses JS rendering — try ZenRows first, fall back to plain
+        soup = None
+        if ZENROWS_KEY:
+            soup = zenrows_get(url, render_js=True, wait=5000)
+        if not soup:
+            soup = plain_get(url)
         if not soup:
             break
 
-        # Try common product card selectors
+        # Try all possible product card selectors
         items = (
             soup.select('.product-item') or
             soup.select('.product-card') or
-            soup.select('.product') or
             soup.select('[class*="product-item"]') or
-            soup.select('li.item')
+            soup.select('[class*="product-card"]') or
+            soup.select('li.item') or
+            soup.select('.products-grid .item') or
+            soup.select('[data-product-id]') or
+            soup.select('.col-product')
         )
         log.info(f'  CameraBox page {page}: {len(items)} items')
 
         if not items:
-            # Log snippet to debug
-            log.info(f'  CameraBox HTML snippet:\n{str(soup)[:2000]}')
+            # Log to find correct selectors
+            body = soup.find('body')
+            snippet = str(body)[:3000] if body else str(soup)[:3000]
+            log.info(f'  CameraBox HTML snippet:\n{snippet}')
             break
 
         for item in items:
             name_el = (
                 item.select_one('.product-item-name a') or
+                item.select_one('.product-item-name') or
                 item.select_one('.product-name a') or
+                item.select_one('.product-title a') or
                 item.select_one('h2 a') or item.select_one('h3 a') or
+                item.select_one('a[href*="/en/"]') or
                 item.select_one('a[href*="product"]')
             )
             price_el = (
                 item.select_one('.price') or
-                item.select_one('[class*="price"]')
+                item.select_one('[class*="price"]') or
+                item.select_one('[class*="Price"]')
             )
             name     = name_el.get_text(strip=True) if name_el else ''
             prod_url = name_el.get('href', '')       if name_el else ''
-            if not prod_url.startswith('http'):
+            if prod_url and not prod_url.startswith('http'):
                 prod_url = 'https://camerabox.com.sa' + prod_url
             if not name or not is_lens(name):
                 continue
@@ -744,7 +765,7 @@ def scrape_camerabox():
         if not nxt:
             break
         page += 1
-        time.sleep(1.5)
+        time.sleep(2)
 
     log.info(f'  CameraBox total: {len(products)}')
     return products
