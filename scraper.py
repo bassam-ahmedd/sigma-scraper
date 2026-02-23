@@ -831,7 +831,6 @@ def scrape_camerabox():
                         if prod_url and not prod_url.startswith('http'):
                             prod_url = 'https://camerabox.com.sa' + prod_url
 
-                        if products == [] or len(products) < 2:
                         log.info(f'  CameraBox card attrs: {dict(card.attrs)}')
                         if not name or not is_lens(name):
                             continue
