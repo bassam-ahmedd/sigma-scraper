@@ -717,121 +717,130 @@ def scrape_camerabox():
     log.info('Scraping CameraBox ...')
     products = []
 
-    # CameraBox runs on Salla platform — uses their JSON API directly
-    # This bypasses JS rendering entirely and is more reliable
+    # CameraBox runs on Salla — use their storefront API
+    # Salla stores use: /api/products with various filters
+    # The correct search endpoint for Salla is /api/search
+    sess = requests.Session()
+    sess.headers.update({
+        **HEADERS,
+        'Accept'  : 'application/json, text/plain, */*',
+        'Referer' : 'https://camerabox.com.sa/',
+        'Origin'  : 'https://camerabox.com.sa',
+    })
+
     page = 1
     while True:
-        url = f'https://camerabox.com.sa/api/products?keyword=sigma&page={page}&per_page=30'
+        # Salla storefront search API
+        url = f'https://camerabox.com.sa/api/search?q=sigma&page={page}&limit=30'
         try:
-            r = requests.get(url, headers=HEADERS, timeout=30)
-            log.info(f'  CameraBox API page {page}: HTTP {r.status_code}')
-            if r.status_code != 200:
-                break
-            data = r.json()
-            # Salla API response structure
-            items = (data.get('data', {}).get('products', []) or
-                     data.get('data', []) or
-                     data.get('products', []))
-            log.info(f'  CameraBox API page {page}: {len(items)} items')
-            if not items:
-                log.info(f'  CameraBox API response: {str(data)[:500]}')
-                break
-            for item in items:
-                name  = item.get('name', '') or item.get('title', '')
-                if not name or not is_lens(name):
-                    continue
-                price = item.get('price', {})
-                if isinstance(price, dict):
-                    price = price.get('amount') or price.get('price') or ''
-                avail  = 'In Stock' if item.get('is_available', True) else 'Out of Stock'
-                handle = item.get('url', '') or item.get('slug', '')
-                if handle and not handle.startswith('http'):
-                    handle = 'https://camerabox.com.sa/en/' + handle.lstrip('/')
-                products.append({'name': str(name), 'price': str(price),
-                                 'availability': avail, 'url': handle, 'sku': item.get('sku','')})
-            # Check for more pages
-            meta = data.get('data', {}).get('pagination', {}) or data.get('pagination', {})
-            total_pages = meta.get('total_pages') or meta.get('last_page') or 1
-            if page >= total_pages or not items:
-                break
-            page += 1
-            time.sleep(1)
+            r = sess.get(url, timeout=30)
+            log.info(f'  CameraBox API {url} -> HTTP {r.status_code}')
+            if r.status_code == 200:
+                data  = r.json()
+                log.info(f'  CameraBox API keys: {list(data.keys()) if isinstance(data, dict) else type(data)}')
+                items = (data.get('data', []) if isinstance(data, list) else
+                         data.get('data', {}).get('data', []) if isinstance(data.get('data'), dict) else
+                         data.get('data', []) or data.get('results', []) or [])
+                if not items:
+                    log.info(f'  CameraBox API response: {str(data)[:300]}')
+                    break
+                for item in items:
+                    name  = item.get('name') or item.get('title') or ''
+                    if not name or not is_lens(name):
+                        continue
+                    price = item.get('price', {})
+                    if isinstance(price, dict):
+                        price = price.get('amount') or price.get('regular') or ''
+                    avail    = 'In Stock' if item.get('is_available', True) else 'Out of Stock'
+                    prod_url = item.get('url') or item.get('slug') or ''
+                    if prod_url and not prod_url.startswith('http'):
+                        prod_url = 'https://camerabox.com.sa/' + prod_url.lstrip('/')
+                    products.append({'name': str(name), 'price': str(price),
+                                     'availability': avail, 'url': prod_url,
+                                     'sku': item.get('sku', '')})
+                total = data.get('total') or data.get('data', {}).get('total') or 0
+                if len(products) >= int(total) or not items:
+                    break
+                page += 1
+                time.sleep(1)
+                continue
         except Exception as e:
             log.warning(f'  CameraBox API error: {e}')
-            break
+        break
 
-    # If API returned nothing, fall back to ZenRows scraping with longer wait
-    if not products:
-        log.info('  CameraBox API failed, trying ZenRows scrape ...')
-        soup = zenrows_get('https://camerabox.com.sa/en/search?q=sigma',
-                           render_js=True, wait=8000)
-        if soup:
-            # Salla platform uses salla-product-card web components
-            # After JS render, data appears in article tags or specific divs
-            items = (
-                soup.select('salla-product-card') or
-                soup.select('[data-product-id]') or
-                soup.select('article.product-card') or
-                soup.select('.s-product-card') or
-                soup.select('.product-card')
-            )
-            log.info(f'  CameraBox ZenRows: {len(items)} items found')
-            if not items:
-                log.info(f'  CameraBox ZenRows HTML snippet:\n{str(soup.body)[:3000] if soup.body else str(soup)[:3000]}')
-            for i, item in enumerate(items):
-                # Log first item raw HTML to find correct selectors
-                if i == 0:
-                    log.info(f'  CameraBox first item HTML:\n{str(item)[:1000]}')
+    # If API didn't work, use ZenRows and parse HTML directly
+    # salla-product-card can't be selected with .select() — use find_all() instead
+    if not products and ZENROWS_KEY:
+        log.info('  CameraBox: trying ZenRows html.parser ...')
+        params = {
+            'apikey'        : ZENROWS_KEY,
+            'url'           : 'https://camerabox.com.sa/en/search?q=sigma',
+            'antibot'       : 'true',
+            'premium_proxy' : 'true',
+            'js_render'     : 'true',
+            'wait'          : '10000',
+        }
+        try:
+            r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=120)
+            log.info(f'  CameraBox ZenRows -> HTTP {r.status_code}')
+            if r.status_code == 200:
+                # html.parser handles custom hyphenated tags better than lxml
+                soup = BeautifulSoup(r.text, 'html.parser')
 
-                # Salla product cards store data in attributes
-                name = (item.get('data-name') or
-                        item.get('data-product-name') or '')
-                # Try child elements if not in attributes
-                if not name:
-                    for sel in ['[data-name]','.product-title','h3','h2',
-                                '.title','.name','[class*="title"]']:
-                        el = item.select_one(sel)
-                        if el:
-                            name = el.get('data-name') or el.get_text(strip=True)
-                            if name:
-                                break
-                if not name or not is_lens(name):
-                    continue
+                # Find salla-product-card using find_all (not select)
+                cards = soup.find_all('salla-product-card')
+                log.info(f'  CameraBox salla-product-card: {len(cards)} found')
 
-                # Price from attributes or child elements
-                price = (item.get('data-price') or item.get('data-sale-price') or '')
-                if not price:
-                    for sel in ['[data-price]','.price','[class*="price"]',
-                                '[class*="Price"]','strong']:
-                        el = item.select_one(sel)
-                        if el:
-                            price = el.get('data-price') or el.get_text(strip=True)
-                            if price:
-                                break
+                if not cards:
+                    # Log all unique tag names to find the right element
+                    all_tags = list(dict.fromkeys(
+                        t.name for t in soup.find_all(True) if t.name and '-' in t.name
+                    ))
+                    log.info(f'  CameraBox custom tags: {all_tags[:30]}')
+                    # Search for "sigma" in raw HTML to find product data
+                    raw = r.text
+                    idx = raw.lower().find('sigma')
+                    if idx >= 0:
+                        log.info(f'  CameraBox HTML around sigma:\n{raw[max(0,idx-300):idx+600]}')
+                else:
+                    for card in cards:
+                        # Salla product-card attributes vary by theme
+                        name = (card.get('product-name') or
+                                card.get('data-name') or
+                                card.get('name') or '')
+                        price = (card.get('product-price') or
+                                 card.get('data-price') or
+                                 card.get('price') or '')
+                        prod_url = (card.get('product-url') or
+                                    card.get('data-url') or
+                                    card.get('url') or '')
+                        is_avail = card.get('is-out-of-stock', 'false') != 'true'
+                        avail    = 'In Stock' if is_avail else 'Out of Stock'
 
-                link_el  = item.select_one('a[href]')
-                prod_url = link_el.get('href','') if link_el else item.get('data-url','')
-                if prod_url and not prod_url.startswith('http'):
-                    prod_url = 'https://camerabox.com.sa' + prod_url
-                avail = ('Out of Stock' if item.get('data-is-available') == 'false'
-                         else detect_availability(item))
-                if avail == 'Unknown' and price:
-                    avail = 'In Stock'
-                log.info(f'  CameraBox item: name="{name}" price="{price}"')
-                products.append({'name': name, 'price': price,
-                                 'availability': avail, 'url': prod_url, 'sku': ''})
+                        # Fallback: look inside the card
+                        if not name:
+                            for tag in ['h3','h2','span','p']:
+                                el = card.find(tag)
+                                if el and el.get_text(strip=True):
+                                    name = el.get_text(strip=True)
+                                    break
+                        if not prod_url:
+                            a = card.find('a', href=True)
+                            prod_url = a['href'] if a else ''
+                        if prod_url and not prod_url.startswith('http'):
+                            prod_url = 'https://camerabox.com.sa' + prod_url
+
+                        log.info(f'  CameraBox card attrs: {dict(list(card.attrs.items())[:8])}')
+                        if not name or not is_lens(name):
+                            continue
+                        products.append({'name': name, 'price': str(price),
+                                         'availability': avail,
+                                         'url': prod_url, 'sku': ''})
+        except Exception as e:
+            log.error(f'  CameraBox ZenRows error: {e}')
 
     log.info(f'  CameraBox total: {len(products)}')
     return products
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# GOOGLE SHEETS
-# Columns per source: Product URL | Price | Availability | Price Diff | Status
-# ══════════════════════════════════════════════════════════════════════════════
-
-COLS_PER_SOURCE = 5   # URL, Price, Availability, Price Diff, Status
-
 def connect_sheet():
     scopes = ['https://www.googleapis.com/auth/spreadsheets',
               'https://www.googleapis.com/auth/drive']
