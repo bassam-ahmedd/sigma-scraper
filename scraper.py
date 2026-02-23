@@ -66,8 +66,12 @@ NON_LENS_KEYWORDS = [
     'bag', 'case', 'strap', 'filter', 'hood', 'cap', 'cleaning',
     'cable', 'charger', 'battery', 'memory', 'card', 'reader',
     'tripod', 'monopod', 'flash', 'remote', 'software', 'book',
-    'converter', 'adapter',  # mount adapters, not lenses
+    'converter', 'adapter',
     'sigma beauty', 'sigma brush',
+    # Cinema/cine lenses use T-stops — completely different product line
+    # They should NOT match photo lenses
+    'high-speed prime', 'ff lens', 'cine lens', 'cinema lens',
+    'pl mount',   # PL mount = cinema, not photo
 ]
 
 def is_lens(name):
@@ -141,6 +145,9 @@ def extract_lens_specs(name):
     # Mount
     mount  = extract_mount(name)
 
+    # Detect T-stop (cinema lens) — T1.5, T2, etc.
+    is_cinema = bool(re.search(r'\bT\d+(?:\.\d+)?\b', n))
+
     return {
         'is_zoom'    : is_zoom,
         'zoom_min'   : zoom_min,
@@ -151,6 +158,7 @@ def extract_lens_specs(name):
         'line'       : line,
         'series'     : series,
         'mount'      : mount,
+        'is_cinema'  : is_cinema,
     }
 
 
@@ -163,7 +171,17 @@ def score_lens_match(a, b):
     - Aperture must match if both present
     - Format (DG/DC/DN) must match if both present
     - Mount: if both detected and DIFFERENT → 0 (Canon ≠ Sony ≠ Nikon)
+    - T-stop (cinema) vs F-stop (photo) → always 0
     """
+    # Reject cinema lenses (T-stop) — they use 'T' not 'F' for aperture
+    def has_tstop(specs_source):
+        # Check original name stored if available, else skip
+        return False  # handled by NON_LENS_KEYWORDS filter above
+
+    # Cinema vs photo check — T-stop lenses never match F-stop lenses
+    if a.get('is_cinema', False) != b.get('is_cinema', False):
+        return 0
+
     # Zoom vs prime check
     if a['is_zoom'] != b['is_zoom']:
         return 0
@@ -752,39 +770,54 @@ def scrape_camerabox():
             # After JS render, data appears in article tags or specific divs
             items = (
                 soup.select('salla-product-card') or
-                soup.select('article.product-card') or
                 soup.select('[data-product-id]') or
-                soup.select('.product-card') or
+                soup.select('article.product-card') or
                 soup.select('.s-product-card') or
-                soup.select('[class*="product"]')
+                soup.select('.product-card')
             )
             log.info(f'  CameraBox ZenRows: {len(items)} items found')
             if not items:
                 log.info(f'  CameraBox ZenRows HTML snippet:\n{str(soup.body)[:3000] if soup.body else str(soup)[:3000]}')
-            for item in items:
-                name_el = (
-                    item.select_one('[data-name]') or
-                    item.select_one('.product-title') or
-                    item.select_one('h3') or item.select_one('h2') or
-                    item.select_one('a[href]')
-                )
-                name = (name_el.get('data-name') or
-                        name_el.get_text(strip=True)) if name_el else ''
-                name = item.get('data-name', name) or name
+            for i, item in enumerate(items):
+                # Log first item raw HTML to find correct selectors
+                if i == 0:
+                    log.info(f'  CameraBox first item HTML:\n{str(item)[:1000]}')
+
+                # Salla product cards store data in attributes
+                name = (item.get('data-name') or
+                        item.get('data-product-name') or '')
+                # Try child elements if not in attributes
+                if not name:
+                    for sel in ['[data-name]','.product-title','h3','h2',
+                                '.title','.name','[class*="title"]']:
+                        el = item.select_one(sel)
+                        if el:
+                            name = el.get('data-name') or el.get_text(strip=True)
+                            if name:
+                                break
                 if not name or not is_lens(name):
                     continue
-                price_el = (item.select_one('[data-price]') or
-                            item.select_one('.price') or
-                            item.select_one('[class*="price"]'))
-                price    = (price_el.get('data-price') or
-                            price_el.get_text(strip=True)) if price_el else ''
+
+                # Price from attributes or child elements
+                price = (item.get('data-price') or item.get('data-sale-price') or '')
+                if not price:
+                    for sel in ['[data-price]','.price','[class*="price"]',
+                                '[class*="Price"]','strong']:
+                        el = item.select_one(sel)
+                        if el:
+                            price = el.get('data-price') or el.get_text(strip=True)
+                            if price:
+                                break
+
                 link_el  = item.select_one('a[href]')
-                prod_url = link_el.get('href','') if link_el else ''
+                prod_url = link_el.get('href','') if link_el else item.get('data-url','')
                 if prod_url and not prod_url.startswith('http'):
                     prod_url = 'https://camerabox.com.sa' + prod_url
-                avail = detect_availability(item)
+                avail = ('Out of Stock' if item.get('data-is-available') == 'false'
+                         else detect_availability(item))
                 if avail == 'Unknown' and price:
                     avail = 'In Stock'
+                log.info(f'  CameraBox item: name="{name}" price="{price}"')
                 products.append({'name': name, 'price': price,
                                  'availability': avail, 'url': prod_url, 'sku': ''})
 
