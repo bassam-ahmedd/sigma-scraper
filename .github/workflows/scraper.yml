@@ -2,7 +2,7 @@ name: Sigma Price Scraper
 
 on:
   schedule:
-    - cron: '0 6,18 * * *'
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 jobs:
