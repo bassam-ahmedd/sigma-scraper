@@ -70,9 +70,11 @@ NON_LENS_KEYWORDS = [
     'converter', 'adapter',
     'sigma beauty', 'sigma brush',
     # Cinema/cine lenses use T-stops — completely different product line
-    # They should NOT match photo lenses
     'high-speed prime', 'ff lens', 'cine lens', 'cinema lens',
-    'pl mount',   # PL mount = cinema, not photo
+    'pl mount',
+    # Bundles include extra accessories — price not comparable to standalone lens
+    'bundle', 'kit', 'with sandisk', 'with altura', 'with accessory',
+    'with cleaning', 'with bag', 'with strap', 'with hood',
 ]
 
 def is_lens(name):
@@ -805,38 +807,58 @@ def scrape_camerabox():
                         log.info(f'  CameraBox HTML around sigma:\n{raw[max(0,idx-300):idx+600]}')
                 else:
                     for card in cards:
-                        # Salla product-card attributes vary by theme
-                        name = (card.get('product-name') or
-                                card.get('data-name') or
-                                card.get('name') or '')
-                        price = (card.get('product-price') or
-                                 card.get('data-price') or
-                                 card.get('price') or '')
-                        prod_url = (card.get('product-url') or
-                                    card.get('data-url') or
-                                    card.get('url') or '')
-                        is_avail = card.get('is-out-of-stock', 'false') != 'true'
-                        avail    = 'In Stock' if is_avail else 'Out of Stock'
+                        # Availability from class
+                        classes  = card.get('class', [])
+                        avail    = 'Out of Stock' if 'out-of-stock' in classes else 'In Stock'
+                        prod_id  = card.get('id', '').replace('product-', '')
 
-                        # Fallback: look inside the card
-                        if not name:
-                            for tag in ['h3','h2','span','p']:
-                                el = card.find(tag)
-                                if el and el.get_text(strip=True):
-                                    name = el.get_text(strip=True)
-                                    break
-                        if not prod_url:
-                            a = card.find('a', href=True)
-                            prod_url = a['href'] if a else ''
+                        # Name — look inside child elements
+                        name = ''
+                        for sel in ['.product-card__title a',
+                                    '.product-card__name a',
+                                    '.product-title a',
+                                    'h3 a', 'h2 a',
+                                    '.product-card__title',
+                                    '.product-card__name',
+                                    'h3', 'h2']:
+                            el = card.select_one(sel)
+                            if el and el.get_text(strip=True):
+                                name = el.get_text(strip=True)
+                                break
+
+                        # Product URL
+                        prod_url = ''
+                        for sel in ['.product-card__title a',
+                                    '.product-card__name a',
+                                    'h3 a', 'h2 a', 'a.product-card__img-link',
+                                    'a[href*="/en/"]', 'a[href*="product"]']:
+                            el = card.select_one(sel)
+                            if el and el.get('href'):
+                                prod_url = el['href']
+                                break
                         if prod_url and not prod_url.startswith('http'):
                             prod_url = 'https://camerabox.com.sa' + prod_url
 
-                        log.info(f'  CameraBox card attrs: {dict(card.attrs)}')
+                        # Price
+                        price = ''
+                        for sel in ['.product-card__price .price',
+                                    '.price--main', '.price',
+                                    '[class*="price"]']:
+                            el = card.select_one(sel)
+                            if el:
+                                price = el.get_text(strip=True)
+                                break
+
+                        # Log first card's inner HTML to verify selectors
+                        if not products:
+                            log.info(f'  CameraBox first card inner HTML:\n{str(card)[:1500]}')
+
                         if not name or not is_lens(name):
                             continue
-                        products.append({'name': name, 'price': str(price),
+                        log.info(f'  CameraBox: name="{name}" price="{price}"')
+                        products.append({'name': name, 'price': price,
                                          'availability': avail,
-                                         'url': prod_url, 'sku': ''})
+                                         'url': prod_url, 'sku': prod_id})
         except Exception as e:
             log.error(f'  CameraBox ZenRows error: {e}')
 
