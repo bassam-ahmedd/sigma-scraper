@@ -1067,24 +1067,24 @@ def write_summary_tab(sh, all_results, your_products):
     rows.append(['Advanced Media (Your Site)', len(your_products), '-', '-', '-', '-', now])
 
     for src in SOURCES:
-        prods   = all_results.get(src, [])
-        cheaper = expensive = same = not_listed = 0
+        prods        = all_results.get(src, [])
+        cheaper      = expensive = same = not_listed = 0
+        lens_count   = 0   # only count actual lenses (post-filter)
         for p in prods:
             pname = p.get('name', '')
             if not is_lens(pname):
                 continue
+            lens_count += 1
             y_price, _, _ = match_products(pname, your_products)
             c_price = clean_price(str(p.get('price', '')))
-            if not c_price:
-                not_listed += 1
-            elif not y_price:
+            if not c_price or not y_price:
                 not_listed += 1
             else:
                 d = c_price - float(y_price)
                 if d > 0:    cheaper   += 1
                 elif d < 0:  expensive += 1
                 else:        same      += 1
-        rows.append([src, len(prods), cheaper, expensive, same, not_listed, now])
+        rows.append([src, lens_count, cheaper, expensive, same, not_listed, now])
 
     if rows:
         ws.update(values=rows, range_name='A2', value_input_option='USER_ENTERED')
