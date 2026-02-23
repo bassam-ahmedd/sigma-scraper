@@ -839,15 +839,21 @@ def scrape_camerabox():
                         if prod_url and not prod_url.startswith('http'):
                             prod_url = 'https://camerabox.com.sa' + prod_url
 
-                        # Price
+                        # Price — take only the first .price span to avoid doubled text
                         price = ''
-                        for sel in ['.product-card__price .price',
-                                    '.price--main', '.price',
-                                    '[class*="price"]']:
+                        for sel in ['.product-card__price .price--main',
+                                    '.product-card__price span.price',
+                                    '.product-card__price .amount',
+                                    '.product-card__price']:
                             el = card.select_one(sel)
                             if el:
-                                price = el.get_text(strip=True)
+                                # Get only direct text, not nested elements
+                                first_span = el.find('span')
+                                price = (first_span.get_text(strip=True)
+                                         if first_span else el.get_text(strip=True))
                                 break
+                        # clean_price will handle any remaining issues
+                        price = str(clean_price(price) or '')
 
                         # Log first card's inner HTML to verify selectors
                         if not products:
@@ -1035,6 +1041,54 @@ def write_unified_sheet(sh, all_results, your_products):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# SUMMARY TAB
+# ══════════════════════════════════════════════════════════════════════════════
+
+def write_summary_tab(sh, all_results, your_products):
+    tab_name = 'Summary'
+    try:
+        ws = sh.worksheet(tab_name)
+        ws.clear()
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=tab_name, rows=200, cols=8)
+
+    now = datetime.now().strftime('%Y-%m-%d %H:%M')
+    headers = ['Source', 'Total Products', 'Cheaper Than You',
+               'More Expensive', 'Same Price', 'Not Listed', 'Updated']
+    ws.update(values=[headers], range_name='A1', value_input_option='USER_ENTERED')
+    ws.format('A1:G1', {
+        'backgroundColor': {'red': 0.1, 'green': 0.35, 'blue': 0.6},
+        'textFormat': {'bold': True, 'foregroundColor': {'red': 1, 'green': 1, 'blue': 1}},
+        'horizontalAlignment': 'CENTER'
+    })
+
+    rows = []
+    for src in SOURCES:
+        prods   = all_results.get(src, [])
+        cheaper = expensive = same = not_listed = 0
+        for p in prods:
+            pname = p.get('name', '')
+            if not is_lens(pname):
+                continue
+            y_price, _, _ = match_products(pname, your_products)
+            c_price = clean_price(str(p.get('price', '')))
+            if not c_price:
+                not_listed += 1
+            elif not y_price:
+                not_listed += 1
+            else:
+                d = c_price - float(y_price)
+                if d > 0:    cheaper   += 1
+                elif d < 0:  expensive += 1
+                else:        same      += 1
+        rows.append([src, len(prods), cheaper, expensive, same, not_listed, now])
+
+    if rows:
+        ws.update(values=rows, range_name='A2', value_input_option='USER_ENTERED')
+    log.info('  Summary tab updated')
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # MAIN
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -1067,6 +1121,7 @@ def main():
     log.info('Connecting to Google Sheets ...')
     sh = connect_sheet()
     write_unified_sheet(sh, all_results, your_products)
+    write_summary_tab(sh, all_results, your_products)
 
     total = sum(len(v) for v in all_results.values())
     log.info(f'Done! {total} competitor products | {len(your_products)} your products')
