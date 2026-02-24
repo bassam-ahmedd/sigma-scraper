@@ -62,18 +62,27 @@ LENS_KEYWORDS = [
 
 # Keywords that indicate NOT a lens
 NON_LENS_KEYWORDS = [
+    # Beauty / personal care
     'beauty', 'skin', 'cream', 'serum', 'shampoo', 'perfume', 'makeup',
     'lipstick', 'foundation', 'moisturizer', 'cleanser', 'toner',
-    'bag', 'case', 'strap', 'filter', 'hood', 'cap', 'cleaning',
-    'cable', 'charger', 'battery', 'memory', 'card', 'reader',
-    'tripod', 'monopod', 'flash', 'remote', 'software', 'book',
-    'converter', 'adapter',
     'sigma beauty', 'sigma brush',
-    # Cinema/cine lenses use T-stops — completely different product line
-    'high-speed prime', 'ff lens', 'cine lens', 'cinema lens',
-    'pl mount',
-    # Bundles include extra accessories — price not comparable to standalone lens
-    'bundle', 'kit', 'with sandisk', 'with altura', 'with accessory',
+    # Physical accessories (NOT lenses)
+    'lens cap', 'front cover', 'rear cap', 'body cap', 'lens cover',
+    'lens case', 'lens pouch', 'lens bag',
+    'hood', 'lens hood', 'sun shade', 'sunshade',
+    'filter', 'uv filter', 'cpl filter', 'nd filter',
+    'strap', 'shoulder strap', 'neck strap',
+    'cleaning kit', 'cleaning cloth', 'cleaning pen',
+    'cable', 'charger', 'battery', 'memory card', 'sd card', 'reader',
+    'tripod', 'monopod', 'ballhead',
+    'flash', 'speedlight', 'remote', 'trigger',
+    'software', 'book', 'manual',
+    'dock', 'usb dock',          # Sigma USB Dock is not a lens
+    'mount converter', 'mount adapter', 'lens adapter',
+    # Cinema lenses (T-stop system, incompatible with photo lenses)
+    'high-speed prime', 'cine lens', 'cinema lens', 'pl mount',
+    # Bundles — price not comparable to standalone lens
+    'bundle', 'with sandisk', 'with altura', 'with accessory',
     'with cleaning', 'with bag', 'with strap', 'with hood',
 ]
 
@@ -86,11 +95,16 @@ def is_lens(name):
     for kw in NON_LENS_KEYWORDS:
         if kw in n:
             return False
-    # Accept if any lens keyword found
-    for kw in LENS_KEYWORDS:
-        if kw in n:
-            return True
-    # Default: reject if no lens keyword
+    # Must contain a focal length pattern (e.g. 50mm, 18-35mm) AND
+    # an aperture indicator (f/, f1, f2 etc.) OR a lens line keyword
+    has_focal = bool(re.search(r'\d+\s*mm', n))
+    has_aperture = bool(re.search(r'f/|f1\.|f2\.|f3\.|f4|f5\.|f6\.', n))
+    has_lens_line = any(kw in n for kw in ['dg', 'dc', 'dn', 'hsm', 'art',
+                                            'contemporary', 'sport', 'macro',
+                                            'fisheye', 'ex ', 'apo'])
+    if has_focal and (has_aperture or has_lens_line):
+        return True
+    # Reject — "105 mm" alone (lens cap) should not qualify
     return False
 
 
