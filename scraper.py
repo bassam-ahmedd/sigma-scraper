@@ -655,8 +655,8 @@ def scrape_camtime():
         # Try plain first, fall back to ZenRows if 503/blocked
         soup = plain_get(url, verify_ssl=False)
         if not soup:
-            log.info('  CamTime: plain_get failed, trying ZenRows ...')
-            soup = zenrows_get(url)
+            log.info('  CamTime: plain_get failed, trying ZenRows with JS ...')
+            soup = zenrows_get(url, render_js=True, wait=5000)
         if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
@@ -891,6 +891,23 @@ def scrape_camerabox():
                         # Log first card's inner HTML to verify selectors
                         if not products:
                             log.info(f'  CameraBox first card inner HTML:\n{str(card)[:1500]}')
+
+                        if not name:
+                            # Cards are empty — try Salla product API by ID
+                            if prod_id:
+                                try:
+                                    api_url = f'https://camerabox.com.sa/api/products/{prod_id}'
+                                    pr = requests.get(api_url, headers={**HEADERS,
+                                         'Accept': 'application/json'}, timeout=15)
+                                    if pr.status_code == 200:
+                                        pd = pr.json().get('data', {})
+                                        name     = pd.get('name', '')
+                                        price    = str(pd.get('price', {}).get('amount', '') or '')
+                                        avail    = 'In Stock' if pd.get('is_available', True) else 'Out of Stock'
+                                        prod_url = pd.get('url', prod_url)
+                                        log.info(f'  CameraBox API id={prod_id}: name="{name}"')
+                                except Exception as e:
+                                    log.warning(f'  CameraBox product API error: {e}')
 
                         if not name or not is_lens(name):
                             continue
