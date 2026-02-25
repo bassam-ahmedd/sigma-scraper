@@ -652,11 +652,16 @@ def scrape_camtime():
     base     = 'https://www.camtime.sa/index.php?route=product/search&search=sigma&limit=100'
     while True:
         url  = f'{base}&page={page}' if page > 1 else base
+        # Try plain first, fall back to ZenRows if 503/blocked
         soup = plain_get(url, verify_ssl=False)
+        if not soup:
+            log.info('  CamTime: plain_get failed, trying ZenRows ...')
+            soup = zenrows_get(url)
         if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
         if not items:
+            log.info(f'  CamTime page {page}: no items found, HTML snippet: {str(soup)[:500]}')
             break
         for item in items:
             name_el = (
