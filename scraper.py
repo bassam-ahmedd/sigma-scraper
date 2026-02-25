@@ -362,7 +362,16 @@ def scrape_your_site():
             break
         items = soup.select('.product-item, .item.product, li.product-item')
         if not items:
+            # Try broader selectors
+            items = (soup.select('[class*="product-item"]') or
+                     soup.select('.products-grid li') or
+                     soup.select('.product'))
+        if not items:
             log.info(f'  Your site page {page}: no items found')
+            # Log snippet to debug
+            body = soup.find('body')
+            snippet = str(body)[:2000] if body else str(soup)[:2000]
+            log.info(f'  Your site HTML snippet:\n{snippet}')
             break
         for item in items:
             name_el = (
@@ -649,14 +658,29 @@ def scrape_camtime():
     log.info('Scraping CamTime ...')
     products = []
     page     = 1
-    base     = 'https://www.camtime.sa/index.php?route=product/search&search=sigma&limit=100'
+    # Try multiple CamTime URLs — search page blocks bots, category page may not
+    camtime_urls = [
+        'https://www.camtime.sa/sigma',
+        'https://www.camtime.sa/index.php?route=product/category&path=sigma',
+        'https://www.camtime.sa/index.php?route=product/search&search=sigma&limit=100',
+    ]
+    base = camtime_urls[0]
     while True:
-        url  = f'{base}&page={page}' if page > 1 else base
-        # Try plain first, fall back to ZenRows if 503/blocked
+        url  = f'{base}?page={page}' if page > 1 else base
+        # Try plain first, fall back to ZenRows with JS
         soup = plain_get(url, verify_ssl=False)
         if not soup:
             log.info('  CamTime: plain_get failed, trying ZenRows with JS ...')
-            soup = zenrows_get(url, render_js=True, wait=5000)
+            soup = zenrows_get(url, render_js=True, wait=6000)
+        # If first URL fails completely, try next URL
+        if not soup and page == 1:
+            for alt_url in camtime_urls[1:]:
+                log.info(f'  CamTime: trying alt URL {alt_url}')
+                soup = plain_get(alt_url, verify_ssl=False) or zenrows_get(alt_url, render_js=True, wait=6000)
+                if soup:
+                    base = alt_url
+                    url  = alt_url
+                    break
         if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
