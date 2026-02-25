@@ -294,12 +294,12 @@ def detect_availability(tag):
     return 'Unknown'
 
 
-def plain_get(url, retries=3):
+def plain_get(url, retries=3, verify_ssl=True):
     sess = requests.Session()
     sess.headers.update(HEADERS)
     for attempt in range(retries):
         try:
-            r = sess.get(url, timeout=30)
+            r = sess.get(url, timeout=30, verify=verify_ssl)
             log.info(f'  GET {url} -> HTTP {r.status_code} | {len(r.content)} bytes')
             if r.status_code == 200:
                 r.encoding = r.apparent_encoding or 'utf-8'
@@ -307,6 +307,9 @@ def plain_get(url, retries=3):
             time.sleep(3)
         except Exception as e:
             log.warning(f'  Attempt {attempt+1} error: {e}')
+            if attempt == 0 and 'SSL' in str(e):
+                log.info(f'  SSL error — retrying with verify=False')
+                verify_ssl = False
             time.sleep(3)
     return None
 
@@ -649,7 +652,7 @@ def scrape_camtime():
     base     = 'https://www.camtime.sa/index.php?route=product/search&search=sigma&limit=100'
     while True:
         url  = f'{base}&page={page}' if page > 1 else base
-        soup = plain_get(url)
+        soup = plain_get(url, verify_ssl=False)
         if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
@@ -737,37 +740,46 @@ def scrape_camerabox():
     # CameraBox runs on Salla — use their storefront API
     # Salla stores use: /api/products with various filters
     # The correct search endpoint for Salla is /api/search
-    sess = requests.Session()
-    sess.headers.update({
+    api_headers = {
         **HEADERS,
-        'Accept'  : 'application/json, text/plain, */*',
-        'Referer' : 'https://camerabox.com.sa/',
-        'Origin'  : 'https://camerabox.com.sa',
-    })
-
-    page = 1
-    while True:
-        # Salla storefront search API
-        url = f'https://camerabox.com.sa/api/search?q=sigma&page={page}&limit=30'
-        try:
-            r = sess.get(url, timeout=30)
-            log.info(f'  CameraBox API {url} -> HTTP {r.status_code}')
-            if r.status_code == 200:
-                data  = r.json()
-                log.info(f'  CameraBox API keys: {list(data.keys()) if isinstance(data, dict) else type(data)}')
-                items = (data.get('data', []) if isinstance(data, list) else
-                         data.get('data', {}).get('data', []) if isinstance(data.get('data'), dict) else
-                         data.get('data', []) or data.get('results', []) or [])
-                if not items:
-                    log.info(f'  CameraBox API response: {str(data)[:300]}')
+        'Accept' : 'application/json',
+        'Referer': 'https://camerabox.com.sa/',
+    }
+    # Try multiple known Salla API endpoints
+    api_urls = [
+        'https://camerabox.com.sa/api/products?keyword=sigma&limit=50&page={page}',
+        'https://camerabox.com.sa/api/products?search=sigma&limit=50&page={page}',
+        'https://camerabox.com.sa/api/products?q=sigma&limit=50&page={page}',
+        'https://camerabox.com.sa/api/search?keyword=sigma&limit=50&page={page}',
+        'https://camerabox.com.sa/api/search?q=sigma&limit=50&page={page}',
+        'https://camerabox.com.sa/en/api/products?keyword=sigma&limit=50&page={page}',
+    ]
+    api_worked = False
+    for api_tpl in api_urls:
+        page = 1
+        while True:
+            url = api_tpl.format(page=page)
+            try:
+                r = requests.get(url, headers=api_headers, timeout=20)
+                log.info(f'  CameraBox API {url} -> HTTP {r.status_code}')
+                if r.status_code != 200:
                     break
+                data  = r.json()
+                # Navigate nested response
+                inner = data.get('data', data)
+                items = (inner.get('data', []) if isinstance(inner, dict)
+                         else inner if isinstance(inner, list) else [])
+                if not items:
+                    log.info(f'  CameraBox API response: {str(data)[:200]}')
+                    break
+                api_worked = True
                 for item in items:
                     name  = item.get('name') or item.get('title') or ''
                     if not name or not is_lens(name):
                         continue
                     price = item.get('price', {})
                     if isinstance(price, dict):
-                        price = price.get('amount') or price.get('regular') or ''
+                        price = price.get('amount') or price.get('price') or ''
                     avail    = 'In Stock' if item.get('is_available', True) else 'Out of Stock'
                     prod_url = item.get('url') or item.get('slug') or ''
                     if prod_url and not prod_url.startswith('http'):
@@ -775,15 +787,17 @@ def scrape_camerabox():
                     products.append({'name': str(name), 'price': str(price),
                                      'availability': avail, 'url': prod_url,
                                      'sku': item.get('sku', '')})
-                total = data.get('total') or data.get('data', {}).get('total') or 0
-                if len(products) >= int(total) or not items:
+                pagination = inner.get('pagination', {}) if isinstance(inner, dict) else {}
+                total_pages = int(pagination.get('total_pages') or pagination.get('last_page') or 1)
+                if page >= total_pages or not items:
                     break
                 page += 1
                 time.sleep(1)
-                continue
-        except Exception as e:
-            log.warning(f'  CameraBox API error: {e}')
-        break
+            except Exception as e:
+                log.warning(f'  CameraBox API error: {e}')
+                break
+        if api_worked:
+            break
 
     # If API didn't work, use ZenRows and parse HTML directly
     # salla-product-card can't be selected with .select() — use find_all() instead
