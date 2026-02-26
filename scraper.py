@@ -657,28 +657,29 @@ def scrape_pclub():
 # CAMTIME — OpenCart
 # ══════════════════════════════════════════════════════════════════════════════
 
-def zenrows_residential(url, render_js=False, wait=5000):
-    """ZenRows with residential proxy — bypasses Cloudflare better than premium proxy."""
+def zenrows_residential(url, render_js=True, wait=8000):
+    """ZenRows with proxy_country=sa — routes through Saudi IP to bypass Cloudflare."""
     if not ZENROWS_KEY:
         return None
     params = {
-        'apikey'            : ZENROWS_KEY,
-        'url'               : url,
-        'antibot'           : 'true',
-        'residential_proxy' : 'true',
+        'apikey'        : ZENROWS_KEY,
+        'url'           : url,
+        'antibot'       : 'true',
+        'premium_proxy' : 'true',
+        'proxy_country' : 'sa',
     }
     if render_js:
         params['js_render'] = 'true'
         params['wait']      = str(wait)
     try:
-        r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=90)
-        log.info(f'  ZenRows Residential {url} -> HTTP {r.status_code}')
+        r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=120)
+        log.info(f'  ZenRows SA-proxy {url} -> HTTP {r.status_code}')
         if r.status_code == 200:
             r.encoding = r.apparent_encoding or 'utf-8'
             return BeautifulSoup(r.text, 'lxml')
-        log.warning(f'  ZenRows Residential {r.status_code}: {r.text[:200]}')
+        log.warning(f'  ZenRows SA-proxy {r.status_code}: {r.text[:200]}')
     except Exception as e:
-        log.warning(f'  ZenRows Residential error: {e}')
+        log.warning(f'  ZenRows SA-proxy error: {e}')
     return None
 
 
@@ -862,119 +863,99 @@ def scrape_camerabox():
         if api_worked:
             break
 
-    # If API didn't work, use ZenRows and parse HTML directly
-    # salla-product-card can't be selected with .select() — use find_all() instead
+    # If API didn't work, use ZenRows with pagination
     if not products and ZENROWS_KEY:
         log.info('  CameraBox: trying ZenRows html.parser ...')
-        params = {
-            'apikey'        : ZENROWS_KEY,
-            'url'           : 'https://camerabox.com.sa/en/search?q=sigma',
-            'antibot'       : 'true',
-            'premium_proxy' : 'true',
-            'js_render'     : 'true',
-            'wait'          : '10000',
-        }
-        try:
-            r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=120)
-            log.info(f'  CameraBox ZenRows -> HTTP {r.status_code}')
-            if r.status_code == 200:
-                # html.parser handles custom hyphenated tags better than lxml
+        cb_page = 1
+        while True:
+            cb_url = ('https://camerabox.com.sa/en/search?q=sigma' if cb_page == 1
+                      else f'https://camerabox.com.sa/en/search?q=sigma&page={cb_page}')
+            cb_params = {
+                'apikey'         : ZENROWS_KEY,
+                'url'            : cb_url,
+                'antibot'        : 'true',
+                'premium_proxy'  : 'true',
+                'js_render'      : 'true',
+                'wait'           : '10000',
+                'block_resources': 'image,font',
+            }
+            try:
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=120)
+                log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
+                if r.status_code != 200:
+                    break
                 soup = BeautifulSoup(r.text, 'html.parser')
-
-                # Find salla-product-card using find_all (not select)
                 cards = soup.find_all('custom-salla-product-card')
-                log.info(f'  CameraBox custom-salla-product-card: {len(cards)} found')
-
+                log.info(f'  CameraBox page {cb_page}: {len(cards)} cards found')
                 if not cards:
-                    # Log all unique tag names to find the right element
-                    all_tags = list(dict.fromkeys(
-                        t.name for t in soup.find_all(True) if t.name and '-' in t.name
-                    ))
-                    log.info(f'  CameraBox custom tags: {all_tags[:30]}')
-                    # Search for "sigma" in raw HTML to find product data
-                    raw = r.text
-                    idx = raw.lower().find('sigma')
-                    if idx >= 0:
-                        log.info(f'  CameraBox HTML around sigma:\n{raw[max(0,idx-300):idx+600]}')
-                else:
-                    for card in cards:
-                        # Availability from class
-                        classes  = card.get('class', [])
-                        avail    = 'Out of Stock' if 'out-of-stock' in classes else 'In Stock'
-                        prod_id  = card.get('id', '').replace('product-', '')
-
-                        # Name — look inside child elements
-                        name = ''
-                        for sel in ['.product-card__title a',
-                                    '.product-card__name a',
-                                    '.product-title a',
-                                    'h3 a', 'h2 a',
-                                    '.product-card__title',
-                                    '.product-card__name',
-                                    'h3', 'h2']:
+                    break
+                page_found = 0
+                for card in cards:
+                    classes  = card.get('class', [])
+                    avail    = 'Out of Stock' if 'out-of-stock' in classes else 'In Stock'
+                    prod_id  = card.get('id', '').replace('product-', '')
+                    # Name: prefer img alt tag (most reliable)
+                    name = ''
+                    img = card.find('img', alt=True)
+                    if img and img.get('alt', '').strip():
+                        name = img['alt'].strip()
+                    if not name:
+                        for sel in ['h3 a', 'h2 a', '.product-card__title a', 'h3', 'h2']:
                             el = card.select_one(sel)
                             if el and el.get_text(strip=True):
                                 name = el.get_text(strip=True)
                                 break
-
-                        # Product URL
-                        prod_url = ''
-                        for sel in ['.product-card__title a',
-                                    '.product-card__name a',
-                                    'h3 a', 'h2 a', 'a.product-card__img-link',
-                                    'a[href*="/en/"]', 'a[href*="product"]']:
-                            el = card.select_one(sel)
-                            if el and el.get('href'):
-                                prod_url = el['href']
-                                break
-                        if prod_url and not prod_url.startswith('http'):
+                    # URL from first anchor
+                    prod_url = ''
+                    a = card.find('a', href=True)
+                    if a:
+                        prod_url = a['href']
+                        if not prod_url.startswith('http'):
                             prod_url = 'https://camerabox.com.sa' + prod_url
-
-                        # Price — take only the first .price span to avoid doubled text
-                        price = ''
-                        for sel in ['.product-card__price .price--main',
-                                    '.product-card__price span.price',
-                                    '.product-card__price .amount',
-                                    '.product-card__price']:
-                            el = card.select_one(sel)
-                            if el:
-                                # Get only direct text, not nested elements
-                                first_span = el.find('span')
-                                price = (first_span.get_text(strip=True)
-                                         if first_span else el.get_text(strip=True))
-                                break
-                        # clean_price will handle any remaining issues
-                        price = str(clean_price(price) or '')
-
-                        # Log first card's inner HTML to verify selectors
-                        if not products:
-                            log.info(f'  CameraBox first card inner HTML:\n{str(card)[:1500]}')
-
-                        if not name:
-                            # Cards are empty — try Salla product API by ID
-                            if prod_id:
-                                try:
-                                    api_url = f'https://camerabox.com.sa/api/products/{prod_id}'
-                                    pr = requests.get(api_url, headers={**HEADERS,
-                                         'Accept': 'application/json'}, timeout=15)
-                                    if pr.status_code == 200:
-                                        pd = pr.json().get('data', {})
-                                        name     = pd.get('name', '')
-                                        price    = str(pd.get('price', {}).get('amount', '') or '')
-                                        avail    = 'In Stock' if pd.get('is_available', True) else 'Out of Stock'
-                                        prod_url = pd.get('url', prod_url)
-                                        log.info(f'  CameraBox API id={prod_id}: name="{name}"')
-                                except Exception as e:
-                                    log.warning(f'  CameraBox product API error: {e}')
-
-                        if not name or not is_lens(name):
-                            continue
-                        log.info(f'  CameraBox: name="{name}" price="{price}"')
-                        products.append({'name': name, 'price': price,
-                                         'availability': avail,
-                                         'url': prod_url, 'sku': prod_id})
-        except Exception as e:
-            log.error(f'  CameraBox ZenRows error: {e}')
+                    # Price
+                    price = ''
+                    for sel in ['.product-card__price .price--main',
+                                '.product-card__price span.price',
+                                '.product-card__price']:
+                        el = card.select_one(sel)
+                        if el:
+                            first_span = el.find('span')
+                            price = (first_span.get_text(strip=True)
+                                     if first_span else el.get_text(strip=True))
+                            break
+                    price = str(clean_price(price) or '')
+                    # Fallback: single-product API when name still missing
+                    if not name and prod_id:
+                        try:
+                            pr = requests.get(
+                                f'https://camerabox.com.sa/api/products/{prod_id}',
+                                headers={**HEADERS, 'Accept': 'application/json'}, timeout=15)
+                            if pr.status_code == 200:
+                                pd   = pr.json().get('data', {})
+                                name = pd.get('name', '')
+                                if not price:
+                                    price = str(pd.get('price', {}).get('amount', '') or '')
+                                avail    = 'In Stock' if pd.get('is_available', True) else 'Out of Stock'
+                                prod_url = pd.get('url', prod_url)
+                        except Exception as e:
+                            log.warning(f'  CameraBox product API error: {e}')
+                    if not name or not is_lens(name):
+                        continue
+                    log.info(f'  CameraBox: "{name}" price={price}')
+                    products.append({'name': name, 'price': price,
+                                     'availability': avail, 'url': prod_url, 'sku': prod_id})
+                    page_found += 1
+                log.info(f'  CameraBox page {cb_page}: {page_found} lenses saved')
+                # Check for next page link
+                nxt = soup.select_one('a[rel="next"], .pagination a.next, [aria-label="Next page"]')
+                if not nxt:
+                    log.info(f'  CameraBox: no more pages after page {cb_page}')
+                    break
+                cb_page += 1
+                time.sleep(3)
+            except Exception as e:
+                log.error(f'  CameraBox ZenRows error: {e}')
+                break
 
     log.info(f'  CameraBox total: {len(products)}')
     return products
