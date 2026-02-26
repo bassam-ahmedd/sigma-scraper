@@ -357,7 +357,7 @@ def scrape_your_site():
     page = 1
     while True:
         url  = f'{YOUR_SITE_BASE}?p={page}' if page > 1 else YOUR_SITE_BASE
-        soup = zenrows_get(url)
+        soup = zenrows_get(url, render_js=True, wait=8000)
         if not soup:
             break
         items = soup.select('.product-item, .item.product, li.product-item')
@@ -605,6 +605,9 @@ def scrape_pclub():
         if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
+        # ZenRows JS render may use different structure
+        if not items:
+            items = soup.select('.product-item, [class*="product-layout"]')
         log.info(f'  PClub page {page}: {len(items)} items')
         if not items:
             break
@@ -654,29 +657,60 @@ def scrape_pclub():
 # CAMTIME — OpenCart
 # ══════════════════════════════════════════════════════════════════════════════
 
+def zenrows_residential(url, render_js=False, wait=5000):
+    """ZenRows with residential proxy — bypasses Cloudflare better than premium proxy."""
+    if not ZENROWS_KEY:
+        return None
+    params = {
+        'apikey'            : ZENROWS_KEY,
+        'url'               : url,
+        'antibot'           : 'true',
+        'residential_proxy' : 'true',
+    }
+    if render_js:
+        params['js_render'] = 'true'
+        params['wait']      = str(wait)
+    try:
+        r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=90)
+        log.info(f'  ZenRows Residential {url} -> HTTP {r.status_code}')
+        if r.status_code == 200:
+            r.encoding = r.apparent_encoding or 'utf-8'
+            return BeautifulSoup(r.text, 'lxml')
+        log.warning(f'  ZenRows Residential {r.status_code}: {r.text[:200]}')
+    except Exception as e:
+        log.warning(f'  ZenRows Residential error: {e}')
+    return None
+
+
 def scrape_camtime():
     log.info('Scraping CamTime ...')
     products = []
     page     = 1
-    # Try multiple CamTime URLs — search page blocks bots, category page may not
     camtime_urls = [
-        'https://www.camtime.sa/sigma',
-        'https://www.camtime.sa/index.php?route=product/category&path=sigma',
         'https://www.camtime.sa/index.php?route=product/search&search=sigma&limit=100',
+        'https://www.camtime.sa/sigma',
     ]
     base = camtime_urls[0]
     while True:
-        url  = f'{base}?page={page}' if page > 1 else base
-        # Try plain first, fall back to ZenRows with JS
+        url = f'{base}&page={page}' if page > 1 and 'route=' in base else (
+              f'{base}?page={page}' if page > 1 else base)
+        # 1. Plain request (fastest)
         soup = plain_get(url, verify_ssl=False)
+        # 2. ZenRows standard
         if not soup:
-            log.info('  CamTime: plain_get failed, trying ZenRows with JS ...')
-            soup = zenrows_get(url, render_js=True, wait=6000)
-        # If first URL fails completely, try next URL
+            log.info('  CamTime: plain_get failed, trying ZenRows standard ...')
+            soup = zenrows_get(url)
+        # 3. ZenRows residential (bypasses Cloudflare)
+        if not soup:
+            log.info('  CamTime: trying ZenRows residential ...')
+            soup = zenrows_residential(url, render_js=True, wait=6000)
+        # 4. Try alternate URL on first page
         if not soup and page == 1:
             for alt_url in camtime_urls[1:]:
                 log.info(f'  CamTime: trying alt URL {alt_url}')
-                soup = plain_get(alt_url, verify_ssl=False) or zenrows_get(alt_url, render_js=True, wait=6000)
+                soup = (plain_get(alt_url, verify_ssl=False) or
+                        zenrows_get(alt_url) or
+                        zenrows_residential(alt_url, render_js=True, wait=6000))
                 if soup:
                     base = alt_url
                     url  = alt_url
