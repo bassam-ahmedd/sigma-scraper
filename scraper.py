@@ -946,8 +946,21 @@ def scrape_camerabox():
                                      'availability': avail, 'url': prod_url, 'sku': prod_id})
                     page_found += 1
                 log.info(f'  CameraBox page {cb_page}: {page_found} lenses saved')
+                # Log pagination HTML to find correct selector
+                pag = (soup.find('nav', class_=lambda c: c and 'pag' in c.lower()) or
+                       soup.find(class_=lambda c: c and 'pag' in str(c).lower()) or
+                       soup.find('salla-pagination'))
+                if pag:
+                    log.info(f'  CameraBox pagination HTML: {str(pag)[:800]}')
+                else:
+                    # Log all links that might be pagination
+                    links = [(a.get('href',''), a.get_text(strip=True)[:30])
+                             for a in soup.find_all('a', href=True)
+                             if 'page' in a.get('href','').lower() or
+                                any(x in a.get_text().lower() for x in ['next','›','»','التالي'])]
+                    log.info(f'  CameraBox page links: {links[:10]}')
                 # Check for next page link
-                nxt = soup.select_one('a[rel="next"], .pagination a.next, [aria-label="Next page"]')
+                nxt = soup.select_one('a[rel="next"], .pagination a.next, [aria-label="Next page"], salla-pagination')
                 if not nxt:
                     log.info(f'  CameraBox: no more pages after page {cb_page}')
                     break
