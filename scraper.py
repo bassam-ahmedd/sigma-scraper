@@ -627,8 +627,7 @@ def scrape_pclub():
         if not items:
             items = soup.select('.product-item, [class*="product-layout"]')
         log.info(f'  PClub page {page}: {len(items)} items')
-        if page == 1 and items:
-            log.info(f'  PClub first item HTML: {str(items[0])[:600]}')
+
         if not items:
             break
         for item in items:
@@ -636,12 +635,26 @@ def scrape_pclub():
             prod_url = ''
             skip_titles = {'quick view','quickview','add to wish list',
                            'compare this product','add to compare','compare','wish list',''}
-            for a in item.select('a[title]'):
-                t = a.get('title', '').strip()
-                if t.lower() not in skip_titles and len(t) > 10:
-                    name     = t
-                    prod_url = a.get('href', '')
+            # Primary: img alt tag (most reliable when ZenRows renders the page)
+            img = item.select_one('img[alt]')
+            if img:
+                alt = img.get('alt', '').strip()
+                if len(alt) > 10 and alt.lower() not in skip_titles:
+                    name = alt
+            # Get URL from product link
+            for a in item.select('a[href]'):
+                href = a.get('href', '')
+                if href and 'pclub.com.sa' in href and len(href) > 30:
+                    prod_url = href
                     break
+            # Fallback: a[title] or heading tags
+            if not name:
+                for a in item.select('a[title]'):
+                    t = a.get('title', '').strip()
+                    if t.lower() not in skip_titles and len(t) > 10:
+                        name     = t
+                        prod_url = prod_url or a.get('href', '')
+                        break
             if not name:
                 for sel in ['h4 a','h3 a','h2 a','.name a','.product-name a']:
                     el = item.select_one(sel)
@@ -649,7 +662,7 @@ def scrape_pclub():
                         t = el.get_text(strip=True)
                         if t.lower() not in skip_titles and len(t) > 10:
                             name     = t
-                            prod_url = el.get('href', '')
+                            prod_url = prod_url or el.get('href', '')
                             break
             if not name or not is_lens(name):
                 continue
