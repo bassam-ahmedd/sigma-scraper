@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 # ── Config ────────────────────────────────────────────────────────────────────
 BASE_DIR             = os.path.dirname(os.path.abspath(__file__))
 SERVICE_ACCOUNT_FILE = os.path.join(BASE_DIR, 'service-account.json')
+GSHEET_CREDS_JSON    = os.environ.get('GOOGLE_SERVICE_ACCOUNT', '')
 GOOGLE_SHEET_NAME    = 'Sigma Price Comparison'
 YOUR_SITE_BASE       = 'https://ksa.amt.tv/brand/sigma.html'
 ZENROWS_KEY          = os.environ.get('ZENROWS_API_KEY', '')
@@ -1032,7 +1033,11 @@ def scrape_camerabox():
 def connect_sheet():
     scopes = ['https://www.googleapis.com/auth/spreadsheets',
               'https://www.googleapis.com/auth/drive']
-    creds  = Credentials.from_service_account_file(SERVICE_ACCOUNT_FILE, scopes=scopes)
+    if GSHEET_CREDS_JSON:
+        import json as _json
+        creds = Credentials.from_service_account_info(_json.loads(GSHEET_CREDS_JSON), scopes=scopes)
+    else:
+        creds  = Credentials.from_service_account_file(SERVICE_ACCOUNT_FILE, scopes=scopes)
     client = gspread.authorize(creds)
     try:
         sh = client.open(GOOGLE_SHEET_NAME)
