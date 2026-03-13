@@ -499,22 +499,36 @@ def scrape_noon():
         items = unique_items
         log.info(f'  Noon page {page_num}: {len(items)} items')
         if not items:
+            # Log full page HTML snippet to debug selectors
+            body = soup.find('body')
+            log.info(f'  Noon HTML snippet: {str(body)[:3000] if body else str(soup)[:3000]}')
             break
+        # On first page, log first item HTML to debug price selectors
+        if page_num == 1 and items:
+            log.info(f'  Noon first item HTML: {str(items[0])[:1000]}')
         found = 0
         for item in items:
             name_el = (
                 item.select_one('[data-qa="product-name"]') or
                 item.select_one('[class*="productTitle"]') or
                 item.select_one('[class*="product-title"]') or
+                item.select_one('[class*="ProductTitle"]') or
                 item.select_one('[class*="name"]') or
                 item.select_one('h3') or item.select_one('h2')
             )
+            # Try every conceivable price selector on Noon
             price_el = (
                 item.select_one('[data-qa="price-amount"]') or
                 item.select_one('[class*="priceNow"]') or
                 item.select_one('[class*="price-now"]') or
                 item.select_one('[class*="selling-price"]') or
-                item.select_one('strong')
+                item.select_one('[class*="sellingPrice"]') or
+                item.select_one('[class*="Price"]') or
+                item.select_one('[class*="price"]') or
+                item.select_one('strong') or
+                item.select_one('span[class*="amount"]') or
+                item.select_one('[data-testid*="price"]') or
+                item.select_one('[itemprop="price"]')
             )
             link_el  = item.select_one('a[href*="/p/"]') or item.select_one('a[href]')
             name     = name_el.get_text(strip=True)  if name_el  else ''
@@ -522,6 +536,9 @@ def scrape_noon():
             price    = str(clean_price(price_raw) or '')
             if not name or not is_lens(name):
                 continue
+            # Log price debug for first 3 products
+            if found < 3:
+                log.info(f'  Noon price_el={price_el.get("class") if price_el else None} raw="{price_raw}" cleaned="{price}"')
             avail    = detect_availability(item)
             if avail == 'Unknown' and price:
                 avail = 'In Stock'
