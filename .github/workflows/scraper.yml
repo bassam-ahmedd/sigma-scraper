@@ -6,7 +6,7 @@ on:
   workflow_dispatch:        # allow manual runs
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true   # use Node.js 24, suppress deprecation warning
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   scrape:
@@ -25,7 +25,7 @@ jobs:
 
       - name: Run scraper
         env:
-          ZENROWS_KEY:      ${{ secrets.ZENROWS_KEY }}
-          GSHEET_CREDS:     ${{ secrets.GSHEET_CREDS }}
-          GSHEET_ID:        ${{ secrets.GSHEET_ID }}
+          ZENROWS_API_KEY:        ${{ secrets.ZENROWS_API_KEY }}
+          GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
+          GSHEET_ID:              ${{ secrets.GSHEET_ID }}
         run: python scraper.py
