@@ -627,13 +627,8 @@ def scrape_pclub():
         if not items:
             items = soup.select('.product-item, [class*="product-layout"]')
         log.info(f'  PClub page {page}: {len(items)} items')
-        if page == 1:
-            for item in items[:5]:
-                for a in item.select('a[title]'):
-                    t = a.get('title','').strip()
-                    if t and len(t) > 5:
-                        log.info(f'  PClub sample name: "{t}"')
-                        break
+        if page == 1 and items:
+            log.info(f'  PClub first item HTML: {str(items[0])[:600]}')
         if not items:
             break
         for item in items:
@@ -967,7 +962,7 @@ def scrape_camerabox():
                 'wait'          : '20000',
             }
             try:
-                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=120)
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=60)
                 log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
                 if r.status_code != 200:
                     break
