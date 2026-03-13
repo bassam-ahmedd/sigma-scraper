@@ -44,7 +44,7 @@ HEADERS = {
 }
 
 # ── Sources list (order = column order in sheet) ──────────────────────────────
-SOURCES = ['Amazon SA', 'Noon', 'CameraMix', 'PClub', 'CamTime', 'LenzCamera', 'CameraBox']
+SOURCES = ['Amazon SA', 'Noon', 'CameraMix', 'PClub', 'CamTime', 'AlamCam', 'CameraBox']
 COLS_PER_SOURCE = 5   # URL, Price, Availability, Price Diff, Status
 
 
@@ -551,6 +551,9 @@ def scrape_cameramix():
         url  = f'{base}&page={page}' if page > 1 else base
         soup = plain_get(url)
         if not soup:
+            log.info('  CameraMix: plain_get failed, trying ZenRows ...')
+            soup = zenrows_get(url)
+        if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
         if not items:
@@ -755,7 +758,61 @@ def scrape_camtime():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# LENZCAMERA — Shopify JSON API
+# ALAMCAM — OpenCart store
+# ══════════════════════════════════════════════════════════════════════════════
+
+def scrape_alamcam():
+    log.info('Scraping AlamCam ...')
+    products = []
+    base_url = 'https://alamcam.sa/%D8%A7%D9%84%D8%B9%D8%AF%D8%B3%D8%A7%D8%AA-%D9%88%D9%85%D9%84%D8%AD%D9%82%D8%A7%D8%AA%D9%87%D8%A7'
+    page = 1
+    while True:
+        url  = f'{base_url}?page={page}' if page > 1 else base_url
+        soup = plain_get(url)
+        if not soup:
+            log.info('  AlamCam: plain_get failed, trying ZenRows ...')
+            soup = zenrows_get(url)
+        if not soup:
+            break
+        # Try common OpenCart/product grid selectors
+        items = (soup.select('.product-layout, .product-thumb') or
+                 soup.select('.product-item') or
+                 soup.select('[class*="product"]'))
+        # Filter to only actual product cards (must have a name link)
+        items = [i for i in items if i.select_one('a[href]')]
+        if not items:
+            log.info(f'  AlamCam page {page}: no items, stopping')
+            break
+        for item in items:
+            name_el  = (item.select_one('.caption h4 a') or
+                        item.select_one('h4 a') or item.select_one('h3 a') or
+                        item.select_one('.name a') or item.select_one('a'))
+            price_el = (item.select_one('.price-new') or
+                        item.select_one('.price-normal') or
+                        item.select_one('.price'))
+            name  = name_el.get_text(strip=True) if name_el else ''
+            price = clean_price(price_el.get_text(strip=True) if price_el else '')
+            if not name or not is_lens(name):
+                continue
+            avail    = detect_availability(item)
+            if avail == 'Unknown' and price:
+                avail = 'In Stock'
+            link     = name_el if name_el and name_el.name == 'a' else item.select_one('a[href]')
+            prod_url = link.get('href', '') if link else ''
+            if prod_url and not prod_url.startswith('http'):
+                prod_url = 'https://alamcam.sa' + prod_url
+            products.append({'name': name, 'price': price,
+                             'availability': avail, 'url': prod_url, 'sku': ''})
+        log.info(f'  AlamCam page {page}: {len(items)} items')
+        nxt = soup.select_one('ul.pagination li.active + li a, [aria-label="Next"], .next a')
+        if not nxt:
+            break
+        page += 1
+        time.sleep(1.5)
+    log.info(f'  AlamCam total: {len(products)}')
+    return products
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 
 def scrape_lenzcamera():
@@ -876,7 +933,7 @@ def scrape_camerabox():
                 'antibot'        : 'true',
                 'premium_proxy'  : 'true',
                 'js_render'      : 'true',
-                'wait'           : '10000',
+                'wait'           : '20000',
                 'block_resources': 'image,font',
             }
             try:
