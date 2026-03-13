@@ -1258,12 +1258,9 @@ def write_summary_tab(sh, all_results, your_products):
     for src in SOURCES:
         prods        = all_results.get(src, [])
         cheaper      = expensive = same = not_listed = 0
-        lens_count   = 0   # only count actual lenses (post-filter)
+        lens_count   = len(prods)   # already filtered by is_lens() when scraped
         for p in prods:
             pname = p.get('name', '')
-            if not is_lens(pname):
-                continue
-            lens_count += 1
             y_price, _, _ = match_products(pname, your_products)
             c_price = clean_price(str(p.get('price', '')))
             if not c_price or not y_price:
@@ -1316,7 +1313,13 @@ def main():
     write_summary_tab(sh, all_results, your_products)
 
     total = sum(len(v) for v in all_results.values())
-    log.info(f'Done! {total} competitor products | {len(your_products)} your products')
+    log.info('─' * 55)
+    log.info('FINAL COUNTS:')
+    log.info(f'  Advanced Media (Your Site): {len(your_products)}')
+    for src in SOURCES:
+        log.info(f'  {src}: {len(all_results.get(src, []))}')
+    log.info(f'  TOTAL competitor products: {total}')
+    log.info('─' * 55)
 
 
 if __name__ == '__main__':
