@@ -3,7 +3,7 @@ name: Sigma Scraper
 on:
   schedule:
     - cron: '0 6 * * *'   # 10 AM Dubai time (UTC+4)
-  workflow_dispatch:        # allow manual runs
+  workflow_dispatch:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
