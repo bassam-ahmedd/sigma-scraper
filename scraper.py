@@ -518,7 +518,8 @@ def scrape_noon():
             )
             link_el  = item.select_one('a[href*="/p/"]') or item.select_one('a[href]')
             name     = name_el.get_text(strip=True)  if name_el  else ''
-            price    = price_el.get_text(strip=True) if price_el else ''
+            price_raw = price_el.get_text(strip=True) if price_el else ''
+            price    = str(clean_price(price_raw) or '')
             if not name or not is_lens(name):
                 continue
             avail    = detect_availability(item)
@@ -601,7 +602,7 @@ def scrape_pclub():
     page     = 1
     base     = 'https://pclub.com.sa/sigma-2-33'
     while True:
-        url  = f'{base}?page={page}' if page > 1 else base
+        url  = f'{base}&page={page}' if page > 1 else base
         soup = plain_get(url)
         if not soup:
             log.info('  PClub: plain_get failed, trying ZenRows ...')
@@ -692,13 +693,16 @@ def scrape_camtime():
     products = []
     page     = 1
     camtime_urls = [
+        'https://camtime.sa/%D8%A7%D9%84%D8%B9%D8%AF%D8%B3%D8%A7%D8%AA-%D9%88%D9%85%D9%84%D8%AD%D9%82%D8%A7%D8%AA%D9%87%D8%A71772710825?fm=34',
         'https://www.camtime.sa/index.php?route=product/search&search=sigma&limit=100',
-        'https://www.camtime.sa/sigma',
     ]
     base = camtime_urls[0]
     while True:
-        url = f'{base}&page={page}' if page > 1 and 'route=' in base else (
-              f'{base}?page={page}' if page > 1 else base)
+        if page > 1:
+            sep = '&' if '?' in base else '?'
+            url = f'{base}{sep}page={page}'
+        else:
+            url = base
         # 1. Plain request (fastest)
         soup = plain_get(url, verify_ssl=False)
         # 2. ZenRows standard
@@ -772,17 +776,21 @@ def scrape_alamcam():
         soup = plain_get(url)
         if not soup:
             log.info('  AlamCam: plain_get failed, trying ZenRows ...')
-            soup = zenrows_get(url)
+            soup = zenrows_get(url, render_js=True, wait=8000)
         if not soup:
             break
         # Try common OpenCart/product grid selectors
         items = (soup.select('.product-layout, .product-thumb') or
                  soup.select('.product-item') or
-                 soup.select('[class*="product"]'))
+                 soup.select('[class*="product-card"]') or
+                 soup.select('[class*="product_item"]'))
         # Filter to only actual product cards (must have a name link)
         items = [i for i in items if i.select_one('a[href]')]
         if not items:
-            log.info(f'  AlamCam page {page}: no items, stopping')
+            log.info(f'  AlamCam page {page}: no items found')
+            # Log HTML snippet to debug
+            body = soup.find('body')
+            log.info(f'  AlamCam HTML: {str(body)[:1500] if body else str(soup)[:1500]}')
             break
         for item in items:
             name_el  = (item.select_one('.caption h4 a') or
@@ -1273,7 +1281,7 @@ def main():
         'CameraMix' : scrape_cameramix,
         'PClub'     : scrape_pclub,
         'CamTime'   : scrape_camtime,
-        'LenzCamera': scrape_lenzcamera,
+        'AlamCam'   : scrape_alamcam,
         'CameraBox' : scrape_camerabox,
     }
 
