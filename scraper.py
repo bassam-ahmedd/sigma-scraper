@@ -610,7 +610,7 @@ def scrape_pclub():
     page     = 1
     base     = 'https://pclub.com.sa/sigma-2-33'
     while True:
-        url  = f'{base}&page={page}' if page > 1 else base
+        url  = f'{base}?page={page}' if page > 1 else base
         soup = plain_get(url)
         if not soup:
             log.info('  PClub: plain_get failed, trying ZenRows ...')
@@ -1056,10 +1056,17 @@ def connect_sheet():
     else:
         creds  = Credentials.from_service_account_file(SERVICE_ACCOUNT_FILE, scopes=scopes)
     client = gspread.authorize(creds)
-    try:
-        sh = client.open(GOOGLE_SHEET_NAME)
-    except gspread.SpreadsheetNotFound:
-        sh = client.create(GOOGLE_SHEET_NAME)
+    gsheet_id = os.environ.get('GSHEET_ID', '')
+    if gsheet_id:
+        sh = client.open_by_key(gsheet_id)
+        log.info(f'  Opened sheet by ID: {gsheet_id}')
+    else:
+        try:
+            sh = client.open(GOOGLE_SHEET_NAME)
+            log.info(f'  Opened sheet by name: {GOOGLE_SHEET_NAME}')
+        except gspread.SpreadsheetNotFound:
+            sh = client.create(GOOGLE_SHEET_NAME)
+            log.info(f'  Created new sheet: {GOOGLE_SHEET_NAME}')
     return sh
 
 
@@ -1300,9 +1307,24 @@ def main():
             all_results[name] = []
 
     log.info('Connecting to Google Sheets ...')
-    sh = connect_sheet()
-    write_unified_sheet(sh, all_results, your_products)
-    write_summary_tab(sh, all_results, your_products)
+    try:
+        sh = connect_sheet()
+        log.info('  Sheet connection successful')
+    except Exception as e:
+        log.error(f'  Sheet connection FAILED: {e}')
+        raise
+    try:
+        write_unified_sheet(sh, all_results, your_products)
+    except Exception as e:
+        log.error(f'  write_unified_sheet FAILED: {e}')
+        import traceback; log.error(traceback.format_exc())
+        raise
+    try:
+        write_summary_tab(sh, all_results, your_products)
+    except Exception as e:
+        log.error(f'  write_summary_tab FAILED: {e}')
+        import traceback; log.error(traceback.format_exc())
+        raise
 
     total = sum(len(v) for v in all_results.values())
     log.info('─' * 55)
