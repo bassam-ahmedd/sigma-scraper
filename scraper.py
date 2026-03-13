@@ -627,6 +627,13 @@ def scrape_pclub():
         if not items:
             items = soup.select('.product-item, [class*="product-layout"]')
         log.info(f'  PClub page {page}: {len(items)} items')
+        if page == 1:
+            for item in items[:5]:
+                for a in item.select('a[title]'):
+                    t = a.get('title','').strip()
+                    if t and len(t) > 5:
+                        log.info(f'  PClub sample name: "{t}"')
+                        break
         if not items:
             break
         for item in items:
@@ -1027,12 +1034,10 @@ def scrape_camerabox():
                     page_found += 1
                 log.info(f'  CameraBox page {cb_page}: {page_found} lenses saved')
 
-                # Salla uses infinite scroll — no pagination links
-                # Keep fetching ?page=N until we get 0 cards
-                if page_found == 0:
-                    log.info(f'  CameraBox: no products on page {cb_page}, stopping')
-                    break
-                cb_page += 1
+                # Salla loads all products on one page via infinite scroll
+                # Stop after page 1 — page 2+ just returns same products
+                log.info(f'  CameraBox: stopping after page 1 (infinite scroll site)')
+                break
                 time.sleep(3)
             except Exception as e:
                 log.error(f'  CameraBox ZenRows error: {e}')
