@@ -473,84 +473,77 @@ def scrape_amazon():
 def scrape_noon():
     log.info('Scraping Noon ...')
     products = []
-    # Noon catalog API — returns JSON with full product data including prices
-    api_headers = {
-        **HEADERS,
-        'Accept'          : 'application/json, text/plain, */*',
-        'x-platform'      : 'web',
-        'x-noon-site'     : 'saudi',
-    }
+    if not ZENROWS_KEY:
+        log.warning('  Noon: ZENROWS_API_KEY not set — skipping')
+        return products
+    base_url = 'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/'
     page_num = 1
     while page_num <= 10:
-        url = (
-            f'https://www.noon.com/api/v2/listings/catalog/'
-            f'?category_id=16166&brand=sigma&limit=50&page={page_num}'
-        )
-        try:
-            r = requests.get(url, headers=api_headers, timeout=30)
-            log.info(f'  Noon API page {page_num} -> HTTP {r.status_code}')
-            if r.status_code != 200:
-                break
-            data  = r.json()
-            # Navigate response structure
-            hits  = (data.get('hits') or
-                     data.get('products') or
-                     (data.get('data') or {}).get('products') or
-                     (data.get('data') or {}).get('hits') or [])
-            log.info(f'  Noon API page {page_num}: {len(hits)} hits')
-            if not hits:
-                log.info(f'  Noon API full response keys: {list(data.keys())}')
-                break
-            found = 0
-            for item in hits:
-                name = (item.get('name') or item.get('title') or
-                        item.get('productTitle') or '')
-                if not name or not is_lens(name):
-                    continue
-                # Price from multiple possible fields
-                price_val = (item.get('price') or item.get('salePrice') or
-                             item.get('now') or item.get('priceNow') or
-                             item.get('selling_price') or '')
-                if isinstance(price_val, dict):
-                    price_val = (price_val.get('value') or price_val.get('amount') or
-                                 price_val.get('price') or '')
-                price = str(clean_price(str(price_val)) or '')
-                avail = ('In Stock' if item.get('is_in_stock') or
-                         item.get('is_available') or item.get('sellable')
-                         else 'Out of Stock')
-                sku   = item.get('sku') or item.get('id') or ''
-                slug  = item.get('slug') or item.get('url') or sku
-                prod_url = (slug if slug.startswith('http')
-                            else f'https://www.noon.com/saudi-en/{slug}/' if slug else '')
-                products.append({'name': name, 'price': price,
-                                 'availability': avail, 'url': prod_url, 'sku': str(sku)})
-                found += 1
-            log.info(f'  Noon API page {page_num}: {found} lenses saved')
-            # Check pagination
-            total = (data.get('total') or data.get('totalHits') or
-                     (data.get('data') or {}).get('total') or 0)
-            if found == 0 or (total and page_num * 50 >= int(total)):
-                break
-            page_num += 1
-            time.sleep(1.5)
-        except Exception as e:
-            log.error(f'  Noon API error: {e}')
+        url  = base_url if page_num == 1 else f'{base_url}?page={page_num}'
+        soup = zenrows_get(url, render_js=True, wait=10000)
+        if not soup:
             break
-
-    # Fallback: ZenRows HTML if API returned nothing
-    if not products:
-        log.info('  Noon API returned nothing, falling back to ZenRows HTML ...')
-        if not ZENROWS_KEY:
-            log.warning('  Noon: ZENROWS_API_KEY not set — skipping')
-            return products
-        soup = zenrows_get(
-            'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/',
-            render_js=True, wait=10000)
-        if soup:
-            # Log first 2000 chars to inspect structure
-            body = soup.find('body')
-            log.info(f'  Noon fallback HTML: {str(body)[:2000] if body else "no body"}')
-
+        items = (
+            soup.select('[data-qa="product-block"]') or
+            soup.select('[class*="ProductBlock"]') or
+            soup.select('[class*="product-block"]') or
+            soup.select('[class*="productContainer"]') or
+            [a.find_parent('div') for a in soup.select('a[href*="/p/"]') if a.find_parent('div')]
+        )
+        seen_ids = set()
+        unique_items = []
+        for it in items:
+            if id(it) not in seen_ids:
+                seen_ids.add(id(it))
+                unique_items.append(it)
+        items = unique_items
+        log.info(f'  Noon page {page_num}: {len(items)} items')
+        if not items:
+            break
+        found = 0
+        for item in items:
+            name_el = (
+                item.select_one('[data-qa="product-name"]') or
+                item.select_one('[class*="productTitle"]') or
+                item.select_one('[class*="product-title"]') or
+                item.select_one('[class*="ProductTitle"]') or
+                item.select_one('[class*="name"]') or
+                item.select_one('h3') or item.select_one('h2')
+            )
+            price_el = (
+                item.select_one('[data-qa="price-amount"]') or
+                item.select_one('[class*="priceNow"]') or
+                item.select_one('[class*="price-now"]') or
+                item.select_one('[class*="selling-price"]') or
+                item.select_one('[class*="sellingPrice"]') or
+                item.select_one('[class*="Price"]') or
+                item.select_one('[class*="price"]') or
+                item.select_one('strong') or
+                item.select_one('span[class*="amount"]') or
+                item.select_one('[data-testid*="price"]') or
+                item.select_one('[itemprop="price"]')
+            )
+            link_el  = item.select_one('a[href*="/p/"]') or item.select_one('a[href]')
+            name      = name_el.get_text(strip=True)  if name_el  else ''
+            price_raw = price_el.get_text(strip=True) if price_el else ''
+            price     = str(clean_price(price_raw) or '')
+            if not name or not is_lens(name):
+                continue
+            log.info(f'  Noon price_el_class={price_el.get("class") if price_el else None} raw="{price_raw}" cleaned="{price}"')
+            avail    = detect_availability(item)
+            if avail == 'Unknown' and price:
+                avail = 'In Stock'
+            href     = link_el.get('href', '') if link_el else ''
+            prod_url = href if href.startswith('http') else 'https://www.noon.com' + href
+            products.append({'name': name, 'price': price,
+                             'availability': avail, 'url': prod_url, 'sku': ''})
+            found += 1
+        log.info(f'  Noon page {page_num}: {found} lens products saved')
+        nxt = soup.select_one('[aria-label="Next"], [class*="nextPage"], [class*="next-page"]')
+        if not nxt or found == 0:
+            break
+        page_num += 1
+        time.sleep(2)
     log.info(f'  Noon total: {len(products)}')
     return products
 
@@ -948,19 +941,18 @@ def scrape_camerabox():
 
     # If API didn't work, use ZenRows with JS scroll to load all products
     if not products and ZENROWS_KEY:
-        log.info('  CameraBox: trying ZenRows with scroll JS ...')
+        log.info('  CameraBox: trying ZenRows html.parser ...')
         cb_page = 1
         while True:
             cb_url = ('https://camerabox.com.sa/en/search?q=sigma' if cb_page == 1
                       else f'https://camerabox.com.sa/en/search?q=sigma&page={cb_page}')
             cb_params = {
-                'apikey'         : ZENROWS_KEY,
-                'url'            : cb_url,
-                'antibot'        : 'true',
-                'premium_proxy'  : 'true',
-                'js_render'      : 'true',
-                'wait'           : '15000',
-                'js_instructions': '[{"scroll_y":2000},{"wait":3000},{"scroll_y":4000},{"wait":3000},{"scroll_y":6000},{"wait":2000}]',
+                'apikey'        : ZENROWS_KEY,
+                'url'           : cb_url,
+                'antibot'       : 'true',
+                'premium_proxy' : 'true',
+                'js_render'     : 'true',
+                'wait'          : '20000',
             }
             try:
                 r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=120)
