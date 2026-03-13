@@ -619,10 +619,7 @@ def scrape_pclub():
     base     = 'https://pclub.com.sa/sigma-2-33'
     while True:
         url  = f'{base}?page={page}' if page > 1 else base
-        soup = plain_get(url)
-        if not soup:
-            log.info('  PClub: plain_get failed, trying ZenRows ...')
-            soup = zenrows_get(url)
+        soup = zenrows_get(url)
         if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
