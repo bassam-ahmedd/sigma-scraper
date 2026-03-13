@@ -275,7 +275,15 @@ def clean_price(s):
     if not s:
         return None
     s = str(s)
-    s = re.sub(r'[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+', ' ', s)
+    # Translate Eastern Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩) to Western (0-9)
+    eastern = '٠١٢٣٤٥٦٧٨٩'
+    for i, ch in enumerate(eastern):
+        s = s.replace(ch, str(i))
+    # Translate Arabic thousands separator ٬ to comma
+    s = s.replace('٬', ',')
+    # Now strip remaining Arabic letters (but NOT digits we just converted)
+    s = re.sub(r'[\u0600-\u0605\u060B-\u0660\u066B-\u06EF\u06FA-\u06FF'
+               r'\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+', ' ', s)
     s = re.sub(r'[^\d.,\s]', ' ', s)
     numbers = re.findall(r'\d[\d,]*(?:\.\d+)?', s)
     if not numbers:
@@ -1021,23 +1029,11 @@ def scrape_camerabox():
                                      'availability': avail, 'url': prod_url, 'sku': prod_id})
                     page_found += 1
                 log.info(f'  CameraBox page {cb_page}: {page_found} lenses saved')
-                # Log pagination HTML to find correct selector
-                pag = (soup.find('nav', class_=lambda c: c and 'pag' in c.lower()) or
-                       soup.find(class_=lambda c: c and 'pag' in str(c).lower()) or
-                       soup.find('salla-pagination'))
-                if pag:
-                    log.info(f'  CameraBox pagination HTML: {str(pag)[:800]}')
-                else:
-                    # Log all links that might be pagination
-                    links = [(a.get('href',''), a.get_text(strip=True)[:30])
-                             for a in soup.find_all('a', href=True)
-                             if 'page' in a.get('href','').lower() or
-                                any(x in a.get_text().lower() for x in ['next','›','»','التالي'])]
-                    log.info(f'  CameraBox page links: {links[:10]}')
-                # Check for next page link
-                nxt = soup.select_one('a[rel="next"], .pagination a.next, [aria-label="Next page"], salla-pagination')
-                if not nxt:
-                    log.info(f'  CameraBox: no more pages after page {cb_page}')
+
+                # Salla uses infinite scroll — no pagination links
+                # Keep fetching ?page=N until we get 0 cards
+                if page_found == 0:
+                    log.info(f'  CameraBox: no products on page {cb_page}, stopping')
                     break
                 cb_page += 1
                 time.sleep(3)
