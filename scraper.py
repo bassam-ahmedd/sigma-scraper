@@ -366,7 +366,21 @@ def scrape_your_site():
     page = 1
     while True:
         url  = f'{YOUR_SITE_BASE}?p={page}' if page > 1 else YOUR_SITE_BASE
-        soup = zenrows_get(url, render_js=True, wait=8000)
+        # ksa.amt.tv needs Saudi IP — use proxy_country=sa
+        soup = None
+        try:
+            r = requests.get('https://api.zenrows.com/v1/', params={
+                'apikey': ZENROWS_KEY, 'url': url,
+                'antibot': 'true', 'premium_proxy': 'true',
+                'proxy_country': 'sa', 'js_render': 'true', 'wait': '8000',
+            }, timeout=90)
+            log.info(f'  ZenRows GET {url} -> HTTP {r.status_code}')
+            if r.status_code == 200:
+                soup = BeautifulSoup(r.text, 'lxml')
+            else:
+                log.warning(f'  Your site ZenRows {r.status_code}: {r.text[:300]}')
+        except Exception as e:
+            log.warning(f'  Your site ZenRows error: {e}')
         if not soup:
             break
         items = (soup.select('li.product-item') or
