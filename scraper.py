@@ -369,12 +369,11 @@ def scrape_your_site():
         soup = zenrows_get(url, render_js=True, wait=8000)
         if not soup:
             break
-        items = soup.select('.product-item, .item.product, li.product-item')
-        if not items:
-            # Try broader selectors
-            items = (soup.select('[class*="product-item"]') or
-                     soup.select('.products-grid li') or
-                     soup.select('.product'))
+        items = (soup.select('li.product-item') or
+                 soup.select('.product-item') or
+                 soup.select('[class*="product-item"]') or
+                 soup.select('.products-grid li') or
+                 soup.select('.product'))
         if not items:
             log.info(f'  Your site page {page}: no items found')
             # Log snippet to debug
@@ -1011,7 +1010,7 @@ def scrape_camerabox():
                 'url'           : cb_url,
                 'antibot'       : 'true',
                 'premium_proxy' : 'true',
-                'proxy_country' : 'us',
+                'proxy_country' : 'sa',
                 'js_render'     : 'true',
                 'wait'          : '6000',
             }
@@ -1054,15 +1053,16 @@ def scrape_camerabox():
                     if price_container:
                         all_spans = price_container.find_all('span')
                         span_texts = [s.get_text(strip=True) for s in all_spans if s.get_text(strip=True)]
-                        if page_found < 2:
-                            log.info(f'  CameraBox price spans: {span_texts}')
-                        # SAR price is always the largest number in the price container
+                        # Check if prices are in USD (wrong proxy) — convert to SAR
+                        is_usd = any('usd' in t.lower() or '$' in t for t in span_texts)
                         best = None
                         for t in span_texts:
                             v = clean_price(t)
                             if v and (best is None or v > best):
                                 best = v
                         if best:
+                            if is_usd:
+                                best = round(best * 3.75, 2)
                             price = str(best)
                     # Fallback: single-product API when name still missing
                     if not name and prod_id:
