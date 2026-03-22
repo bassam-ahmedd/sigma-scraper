@@ -572,6 +572,9 @@ def scrape_cameramix():
             log.info('  CameraMix: plain_get failed, trying ZenRows ...')
             soup = zenrows_get(url)
         if not soup:
+            log.info('  CameraMix: ZenRows standard failed, trying with JS render ...')
+            soup = zenrows_get(url, render_js=True, wait=8000)
+        if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
         if not items:
@@ -627,6 +630,14 @@ def scrape_pclub():
         if not items:
             items = soup.select('.product-item, [class*="product-layout"]')
         log.info(f'  PClub page {page}: {len(items)} items')
+        if page == 1 and items:
+            # Log all candidate names to debug is_lens filtering
+            for item in items[:6]:
+                img = item.select_one('img[alt]')
+                alt = img.get('alt','') if img else ''
+                links = [(a.get('href','')[:60], a.get('title','')[:40], a.get_text(strip=True)[:40])
+                         for a in item.select('a')][:3]
+                log.info(f'  PClub item: alt="{alt}" links={links}')
 
         if not items:
             break
@@ -975,7 +986,7 @@ def scrape_camerabox():
                 'wait'          : '20000',
             }
             try:
-                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=60)
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=45)
                 log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
                 if r.status_code != 200:
                     break
@@ -1049,6 +1060,7 @@ def scrape_camerabox():
                 time.sleep(3)
             except Exception as e:
                 log.error(f'  CameraBox ZenRows error: {e}')
+                log.info('  CameraBox: timed out, skipping for this run')
                 break
 
     log.info(f'  CameraBox total: {len(products)}')
