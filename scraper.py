@@ -862,6 +862,9 @@ def scrape_alamcam():
             price = clean_price(price_el.get_text(strip=True) if price_el else '')
             if not name or not is_lens(name):
                 continue
+            # Only include Sigma products (category has mixed brands)
+            if 'sigma' not in name.lower():
+                continue
             avail    = detect_availability(item)
             if avail == 'Unknown' and price:
                 avail = 'In Stock'
@@ -1038,18 +1041,22 @@ def scrape_camerabox():
                         prod_url = a['href']
                         if not prod_url.startswith('http'):
                             prod_url = 'https://camerabox.com.sa' + prod_url
-                    # Price
+                    # Price — log all price-related spans to find correct one
                     price = ''
-                    for sel in ['.product-card__price .price--main',
-                                '.product-card__price span.price',
-                                '.product-card__price']:
-                        el = card.select_one(sel)
-                        if el:
-                            first_span = el.find('span')
-                            price = (first_span.get_text(strip=True)
-                                     if first_span else el.get_text(strip=True))
-                            break
-                    price = str(clean_price(price) or '')
+                    price_container = card.select_one('.product-card__price') or card.select_one('[class*="price"]')
+                    if price_container:
+                        all_spans = price_container.find_all('span')
+                        span_texts = [s.get_text(strip=True) for s in all_spans if s.get_text(strip=True)]
+                        if page_found < 2:
+                            log.info(f'  CameraBox price spans: {span_texts}')
+                        # SAR price is always the largest number in the price container
+                        best = None
+                        for t in span_texts:
+                            v = clean_price(t)
+                            if v and (best is None or v > best):
+                                best = v
+                        if best:
+                            price = str(best)
                     # Fallback: single-product API when name still missing
                     if not name and prod_id:
                         try:
