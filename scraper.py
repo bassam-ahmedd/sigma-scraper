@@ -569,11 +569,7 @@ def scrape_cameramix():
         url  = f'{base}&page={page}' if page > 1 else base
         soup = plain_get(url)
         if not soup:
-            log.info('  CameraMix: plain_get failed, trying ZenRows ...')
             soup = zenrows_get(url)
-        if not soup:
-            log.info('  CameraMix: ZenRows standard failed, trying with JS render ...')
-            soup = zenrows_get(url, render_js=True, wait=8000)
         if not soup:
             break
         items = soup.select('.product-layout, .product-thumb')
@@ -851,6 +847,16 @@ def scrape_alamcam():
             body = soup.find('body')
             log.info(f'  AlamCam HTML: {str(body)[:1500] if body else str(soup)[:1500]}')
             break
+        # Deduplicate by product URL
+        seen_urls_ac = set()
+        unique_items_ac = []
+        for item in items:
+            a = item.select_one('a[href*="alamcam.sa"]') or item.select_one('a[href^="/"]')
+            href = a.get('href','') if a else ''
+            if href and href not in seen_urls_ac:
+                seen_urls_ac.add(href)
+                unique_items_ac.append(item)
+        items = unique_items_ac if unique_items_ac else items
         for item in items:
             name_el  = (item.select_one('.caption h4 a') or
                         item.select_one('h4 a') or item.select_one('h3 a') or
@@ -1005,11 +1011,12 @@ def scrape_camerabox():
                 'url'           : cb_url,
                 'antibot'       : 'true',
                 'premium_proxy' : 'true',
+                'proxy_country' : 'us',
                 'js_render'     : 'true',
-                'wait'          : '20000',
+                'wait'          : '6000',
             }
             try:
-                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=45)
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=90)
                 log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
                 if r.status_code != 200:
                     break
