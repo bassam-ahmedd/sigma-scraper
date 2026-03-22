@@ -588,8 +588,18 @@ def scrape_cameramix():
                 if h:
                     name = h.get_text(strip=True)
                     prod_url = h.get('href', '')
-            if not name or not is_lens(name):
+            # Accept if name passes is_lens OR if URL contains lens-like slug
+            url_looks_like_lens = bool(re.search(
+                r'\d+mm|\d+-\d+mm|f-\d+|\d+mm-f', prod_url.lower()))
+            if not name or (not is_lens(name) and not url_looks_like_lens):
                 continue
+            # If Arabic name, try to get English name from URL slug
+            if name and not is_lens(name) and url_looks_like_lens:
+                # Extract English name from URL path
+                slug = prod_url.rstrip('/').split('/')[-1]
+                slug_name = slug.replace('-', ' ').title()
+                if is_lens(slug_name):
+                    name = slug_name
             price_el = (
                 item.select_one('.price-new') or
                 item.select_one('.price-normal') or
@@ -675,8 +685,18 @@ def scrape_pclub():
                             name     = t
                             prod_url = prod_url or el.get('href', '')
                             break
-            if not name or not is_lens(name):
+            # Accept if name passes is_lens OR if URL contains lens-like slug
+            url_looks_like_lens = bool(re.search(
+                r'\d+mm|\d+-\d+mm|f-\d+|\d+mm-f', prod_url.lower()))
+            if not name or (not is_lens(name) and not url_looks_like_lens):
                 continue
+            # If Arabic name, try to get English name from URL slug
+            if name and not is_lens(name) and url_looks_like_lens:
+                # Extract English name from URL path
+                slug = prod_url.rstrip('/').split('/')[-1]
+                slug_name = slug.replace('-', ' ').title()
+                if is_lens(slug_name):
+                    name = slug_name
             price_el = (
                 item.select_one('.price-new') or
                 item.select_one('.price-normal') or
