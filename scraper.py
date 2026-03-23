@@ -802,6 +802,16 @@ def scrape_camtime():
         if not items:
             log.info(f'  CamTime page {page}: no items found, HTML snippet: {str(soup)[:500]}')
             break
+        # Deduplicate by URL
+        seen_ct = set()
+        deduped_ct = []
+        for item in items:
+            lnk = item.select_one('a[href]')
+            h = lnk.get('href','') if lnk else ''
+            if h and h not in seen_ct:
+                seen_ct.add(h)
+                deduped_ct.append(item)
+        items = deduped_ct if deduped_ct else items
         for item in items:
             name_el = (
                 item.select_one('.caption h4 a') or
@@ -824,7 +834,6 @@ def scrape_camtime():
                 avail = 'In Stock'
             link     = item.select_one('a[href]')
             prod_url = link.get('href', '') if link else ''
-            log.info(f'  CamTime saved: "{name}"')
             products.append({'name': name, 'price': price,
                              'availability': avail, 'url': prod_url, 'sku': ''})
         log.info(f'  CamTime page {page}: {len(items)} items')
@@ -1033,7 +1042,7 @@ def scrape_camerabox():
                 'premium_proxy' : 'true',
                 'proxy_country' : 'sa',
                 'js_render'     : 'true',
-                'wait'          : '10000',
+                'wait'          : '8000',
                 'custom_headers': 'true',
             }
             cb_headers = {
