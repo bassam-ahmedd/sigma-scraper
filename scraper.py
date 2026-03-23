@@ -81,14 +81,14 @@ NON_LENS_KEYWORDS = [
     'dock', 'usb dock',          # Sigma USB Dock is not a lens
     'mount converter', 'mount adapter', 'lens adapter',
     # Cinema lenses (T-stop system, incompatible with photo lenses)
-    'high-speed prime', 'cine lens', 'cinema lens', # 'pl mount',
+    'high-speed prime', 'cine lens', 'cinema lens', 'pl mount',
     # Bundles — price not comparable to standalone lens
     'bundle', 'with sandisk', 'with altura', 'with accessory',
     'with cleaning', 'with bag', 'with strap', 'with hood',
     # Camera bodies — not lenses
     'camera body', 'mirrorless camera', 'mirrorless body',
     # Cinema lenses with PL mount
-    # 'pl mount', 't1.', 't2.', '/i technology',
+    'pl mount', 't1.', 't2.', '/i technology',
 ]
 
 def is_lens(name):
