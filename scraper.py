@@ -411,13 +411,19 @@ def scrape_your_site():
             )
             name     = name_el.get_text(strip=True) if name_el else ''
             prod_url = name_el.get('href', '')       if name_el else ''
+            # If name is Arabic (contains Arabic chars), extract from URL slug
+            if name and prod_url and any('\u0600' <= c <= '\u06FF' for c in name):
+                slug = prod_url.rstrip('/').split('/')[-1]
+                slug_name = slug.replace('-', ' ').title()
+                # Only use slug if it looks like a lens name
+                if is_lens(slug_name):
+                    name = slug_name
             price    = clean_price(price_el.get_text(strip=True) if price_el else '')
             avail    = detect_availability(item)
             if avail == 'Unknown':
                 avail = 'In Stock'
-            # Log first 3 to debug
-            if len(products) < 3:
-                log.info(f'  Your site item: name="{name}" is_lens={is_lens(name)}')
+            # Log all products to find extras
+            log.info(f'  Your site item: name="{name}"')
             # Accept anything from your own site — already curated as Sigma lenses
             if name:
                 products[name] = {'price': price, 'availability': avail, 'url': prod_url}
