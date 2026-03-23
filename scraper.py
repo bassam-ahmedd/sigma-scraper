@@ -80,15 +80,13 @@ NON_LENS_KEYWORDS = [
     'software', 'book', 'manual',
     'dock', 'usb dock',          # Sigma USB Dock is not a lens
     'mount converter', 'mount adapter', 'lens adapter',
-    # Cinema lenses (T-stop system, incompatible with photo lenses)
-    'high-speed prime', 'cine lens', 'cinema lens', 'pl mount',
+    # Cinema lenses
+    'high-speed prime', 'cine lens', 'cinema lens',
     # Bundles — price not comparable to standalone lens
     'bundle', 'with sandisk', 'with altura', 'with accessory',
     'with cleaning', 'with bag', 'with strap', 'with hood',
     # Camera bodies — not lenses
     'camera body', 'mirrorless camera', 'mirrorless body',
-    # Cinema lenses with PL mount
-    'pl mount', 't1.', 't2.', '/i technology',
 ]
 
 def is_lens(name):
@@ -1127,6 +1125,8 @@ def scrape_camerabox():
                                      'availability': avail, 'url': prod_url, 'sku': prod_id})
                     page_found += 1
                 log.info(f'  CameraBox page {cb_page}: {page_found} lenses saved')
+                if page_found == 0 and cards:
+                    log.info(f'  CameraBox first card HTML: {str(cards[0])[:500]}')
 
                 # Salla loads all products on one page via infinite scroll
                 # Stop after page 1 — page 2+ just returns same products
