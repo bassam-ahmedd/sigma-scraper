@@ -649,11 +649,21 @@ def scrape_pclub():
         # ZenRows JS render may use different structure
         if not items:
             items = soup.select('.product-item, [class*="product-layout"]')
-        log.info(f'  PClub page {page}: {len(items)} items')
+        log.info(f'  PClub page {page}: {len(items)} items (unique after dedup)')
 
 
         if not items:
             break
+        # Deduplicate by URL
+        seen_u = set()
+        deduped = []
+        for item in items:
+            lnk = item.select_one('a.product-img[href]')
+            h = lnk.get('href','') if lnk else ''
+            if h and h not in seen_u:
+                seen_u.add(h)
+                deduped.append(item)
+        items = deduped if deduped else items
         for item in items:
             name = ''
             prod_url = ''
@@ -711,7 +721,6 @@ def scrape_pclub():
                 avail = 'In Stock'
             products.append({'name': name, 'price': price,
                              'availability': avail, 'url': prod_url, 'sku': ''})
-        # PClub has 24 items per page but only ~10 are lenses — pagination stops when real products end
         nxt = soup.select_one('ul.pagination li.active + li a, [aria-label="Next"]')
         if not nxt:
             break
@@ -807,6 +816,8 @@ def scrape_camtime():
             name  = name_el.get_text(strip=True)  if name_el  else ''
             price = clean_price(price_el.get_text(strip=True) if price_el else '')
             if not name or not is_lens(name):
+                continue
+            if 'sigma' not in name.lower():
                 continue
             avail = detect_availability(item)
             if avail == 'Unknown' and price:
@@ -1021,7 +1032,7 @@ def scrape_camerabox():
                 'premium_proxy' : 'true',
                 'proxy_country' : 'sa',
                 'js_render'     : 'true',
-                'wait'          : '6000',
+                'wait'          : '10000',
                 'custom_headers': 'true',
             }
             cb_headers = {
