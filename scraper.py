@@ -520,6 +520,17 @@ def scrape_noon():
                 unique_items.append(it)
         items = unique_items
         log.info(f'  Noon page {page_num}: {len(items)} items')
+        if page_num == 1:
+            for it in items:
+                name_el = (
+                    it.select_one('[data-qa="product-name"]') or
+                    it.select_one('[class*="productTitle"]') or
+                    it.select_one('[class*="ProductTitle"]') or
+                    it.select_one('[class*="name"]') or
+                    it.select_one('h3') or it.select_one('h2')
+                )
+                n = name_el.get_text(strip=True) if name_el else 'NO NAME'
+                log.info(f'  Noon item: "{n}" is_lens={is_lens(n)}')
         if not items:
             break
         found = 0
@@ -1036,22 +1047,16 @@ def scrape_camerabox():
             cb_url = ('https://camerabox.com.sa/en/search?q=sigma' if cb_page == 1
                       else f'https://camerabox.com.sa/en/search?q=sigma&page={cb_page}')
             cb_params = {
-                'apikey'        : ZENROWS_KEY,
-                'url'           : cb_url,
-                'antibot'       : 'true',
-                'premium_proxy' : 'true',
-                'proxy_country' : 'sa',
-                'js_render'     : 'true',
-                'wait'          : '8000',
-                'custom_headers': 'true',
-            }
-            cb_headers = {
-                **HEADERS,
-                'Accept-Language': 'ar-SA,ar;q=0.9',
-                'Cookie': 'currency=SAR; salla_currency=SAR',
+                'apikey'          : ZENROWS_KEY,
+                'url'             : cb_url,
+                'antibot'         : 'true',
+                'premium_proxy'   : 'true',
+                'js_render'       : 'true',
+                'wait'            : '5000',
+                'js_instructions' : '[{"scroll_y":1000},{"wait":2000},{"scroll_y":2000},{"wait":2000},{"scroll_y":3000},{"wait":2000},{"scroll_y":4000},{"wait":2000},{"scroll_y":5000},{"wait":2000}]',
             }
             try:
-                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, headers=cb_headers, timeout=90)
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=120)
                 log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
                 if r.status_code != 200:
                     break
