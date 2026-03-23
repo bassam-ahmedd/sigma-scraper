@@ -366,21 +366,22 @@ def scrape_your_site():
     page = 1
     while True:
         url  = f'{YOUR_SITE_BASE}?p={page}' if page > 1 else YOUR_SITE_BASE
-        # ksa.amt.tv needs Saudi IP — use proxy_country=sa
-        soup = None
-        try:
-            r = requests.get('https://api.zenrows.com/v1/', params={
-                'apikey': ZENROWS_KEY, 'url': url,
-                'antibot': 'true', 'premium_proxy': 'true',
-                'proxy_country': 'sa', 'js_render': 'true', 'wait': '8000',
-            }, timeout=90)
-            log.info(f'  ZenRows GET {url} -> HTTP {r.status_code}')
-            if r.status_code == 200:
-                soup = BeautifulSoup(r.text, 'lxml')
-            else:
-                log.warning(f'  Your site ZenRows {r.status_code}: {r.text[:300]}')
-        except Exception as e:
-            log.warning(f'  Your site ZenRows error: {e}')
+        # Try standard ZenRows first (was working before)
+        soup = zenrows_get(url, render_js=True, wait=8000)
+        # If 422, retry once with Saudi proxy
+        if not soup:
+            log.info('  Your site: retrying with SA proxy ...')
+            try:
+                r = requests.get('https://api.zenrows.com/v1/', params={
+                    'apikey': ZENROWS_KEY, 'url': url,
+                    'antibot': 'true', 'premium_proxy': 'true',
+                    'proxy_country': 'sa', 'js_render': 'true', 'wait': '8000',
+                }, timeout=90)
+                log.info(f'  ZenRows SA retry {url} -> HTTP {r.status_code}')
+                if r.status_code == 200:
+                    soup = BeautifulSoup(r.text, 'lxml')
+            except Exception as e:
+                log.warning(f'  Your site SA retry error: {e}')
         if not soup:
             break
         items = (soup.select('li.product-item') or
@@ -550,7 +551,7 @@ def scrape_noon():
             price     = str(clean_price(price_raw) or '')
             if not name or not is_lens(name):
                 continue
-            log.info(f'  Noon price_el_class={price_el.get("class") if price_el else None} raw="{price_raw}" cleaned="{price}"')
+
             avail    = detect_availability(item)
             if avail == 'Unknown' and price:
                 avail = 'In Stock'
@@ -649,14 +650,7 @@ def scrape_pclub():
         if not items:
             items = soup.select('.product-item, [class*="product-layout"]')
         log.info(f'  PClub page {page}: {len(items)} items')
-        if page == 1 and items:
-            # Log all candidate names to debug is_lens filtering
-            for item in items[:6]:
-                img = item.select_one('img[alt]')
-                alt = img.get('alt','') if img else ''
-                links = [(a.get('href','')[:60], a.get('title','')[:40], a.get_text(strip=True)[:40])
-                         for a in item.select('a')][:3]
-                log.info(f'  PClub item: alt="{alt}" links={links}')
+
 
         if not items:
             break
@@ -717,6 +711,7 @@ def scrape_pclub():
                 avail = 'In Stock'
             products.append({'name': name, 'price': price,
                              'availability': avail, 'url': prod_url, 'sku': ''})
+        # PClub has 24 items per page but only ~10 are lenses — pagination stops when real products end
         nxt = soup.select_one('ul.pagination li.active + li a, [aria-label="Next"]')
         if not nxt:
             break
@@ -1027,9 +1022,15 @@ def scrape_camerabox():
                 'proxy_country' : 'sa',
                 'js_render'     : 'true',
                 'wait'          : '6000',
+                'custom_headers': 'true',
+            }
+            cb_headers = {
+                **HEADERS,
+                'Accept-Language': 'ar-SA,ar;q=0.9',
+                'Cookie': 'currency=SAR; salla_currency=SAR',
             }
             try:
-                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=90)
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, headers=cb_headers, timeout=90)
                 log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
                 if r.status_code != 200:
                     break
@@ -1067,16 +1068,13 @@ def scrape_camerabox():
                     if price_container:
                         all_spans = price_container.find_all('span')
                         span_texts = [s.get_text(strip=True) for s in all_spans if s.get_text(strip=True)]
-                        # Check if prices are in USD (wrong proxy) — convert to SAR
-                        is_usd = any('usd' in t.lower() or '$' in t for t in span_texts)
+                        # SA proxy returns SAR prices directly
                         best = None
                         for t in span_texts:
                             v = clean_price(t)
                             if v and (best is None or v > best):
                                 best = v
                         if best:
-                            if is_usd:
-                                best = round(best * 3.75, 2)
                             price = str(best)
                     # Fallback: single-product API when name still missing
                     if not name and prod_id:
