@@ -81,10 +81,14 @@ NON_LENS_KEYWORDS = [
     'dock', 'usb dock',          # Sigma USB Dock is not a lens
     'mount converter', 'mount adapter', 'lens adapter',
     # Cinema lenses (T-stop system, incompatible with photo lenses)
-    'high-speed prime', 'cine lens', 'cinema lens', 'pl mount',
+    'high-speed prime', 'cine lens', 'cinema lens', # 'pl mount',
     # Bundles — price not comparable to standalone lens
     'bundle', 'with sandisk', 'with altura', 'with accessory',
     'with cleaning', 'with bag', 'with strap', 'with hood',
+    # Camera bodies — not lenses
+    'camera body', 'mirrorless camera', 'mirrorless body',
+    # Cinema lenses with PL mount
+    # 'pl mount', 't1.', 't2.', '/i technology',
 ]
 
 def is_lens(name):
@@ -416,14 +420,15 @@ def scrape_your_site():
                 slug = prod_url.rstrip('/').split('/')[-1]
                 slug_name = slug.replace('-', ' ').title()
                 # Only use slug if it looks like a lens name
+                slug_name = slug_name.replace('.Html', '').replace('.html', '').strip()
                 if is_lens(slug_name):
                     name = slug_name
             price    = clean_price(price_el.get_text(strip=True) if price_el else '')
             avail    = detect_availability(item)
             if avail == 'Unknown':
                 avail = 'In Stock'
-            # Log all products to find extras
-            log.info(f'  Your site item: name="{name}"')
+            if len(products) < 3:
+                log.info(f'  Your site item: name="{name}" is_lens={is_lens(name)}')
             # Accept anything from your own site — already curated as Sigma lenses
             if name:
                 products[name] = {'price': price, 'availability': avail, 'url': prod_url}
@@ -615,6 +620,7 @@ def scrape_cameramix():
                 # Extract English name from URL path
                 slug = prod_url.rstrip('/').split('/')[-1]
                 slug_name = slug.replace('-', ' ').title()
+                slug_name = slug_name.replace('.Html', '').replace('.html', '').strip()
                 if is_lens(slug_name):
                     name = slug_name
             price_el = (
@@ -715,6 +721,7 @@ def scrape_pclub():
                 # Extract English name from URL path
                 slug = prod_url.rstrip('/').split('/')[-1]
                 slug_name = slug.replace('-', ' ').title()
+                slug_name = slug_name.replace('.Html', '').replace('.html', '').strip()
                 if is_lens(slug_name):
                     name = slug_name
             price_el = (
