@@ -70,8 +70,8 @@ NON_LENS_KEYWORDS = [
     # Physical accessories (NOT lenses)
     'lens cap', 'front cover', 'rear cap', 'body cap', 'lens cover',
     'lens case', 'lens pouch', 'lens bag',
-    'hood', 'lens hood', 'sun shade', 'sunshade',
-    'filter', 'uv filter', 'cpl filter', 'nd filter',
+    'lens hood', 'sun shade', 'sunshade',
+    'uv filter', 'cpl filter', 'nd filter', 'variable nd',
     'strap', 'shoulder strap', 'neck strap',
     'cleaning kit', 'cleaning cloth', 'cleaning pen',
     'cable', 'charger', 'battery', 'memory card', 'sd card', 'reader',
