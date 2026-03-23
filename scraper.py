@@ -98,8 +98,8 @@ def is_lens(name):
             return False
     # Must contain a focal length pattern (e.g. 50mm, 18-35mm) AND
     # an aperture indicator (f/, f1, f2 etc.) OR a lens line keyword
-    has_focal = bool(re.search(r'\d+\s*mm', n))
-    has_aperture = bool(re.search(r'f/|f1\.|f2\.|f3\.|f4|f5\.|f6\.', n))
+    has_focal = bool(re.search(r'\d+\s*mm', n)) or bool(re.search(r'\d{2,3}[-/]\d', n))
+    has_aperture = bool(re.search(r'f/|f1\.|f2\.|f3\.|f4|f5\.|f6\.', n)) or bool(re.search(r'\d+/\d+\.?\d*', n))
     has_lens_line = any(kw in n for kw in ['dg', 'dc', 'dn', 'hsm', 'art',
                                             'contemporary', 'sport', 'macro',
                                             'fisheye', 'ex ', 'apo'])
@@ -520,17 +520,7 @@ def scrape_noon():
                 unique_items.append(it)
         items = unique_items
         log.info(f'  Noon page {page_num}: {len(items)} items')
-        if page_num == 1:
-            for it in items:
-                name_el = (
-                    it.select_one('[data-qa="product-name"]') or
-                    it.select_one('[class*="productTitle"]') or
-                    it.select_one('[class*="ProductTitle"]') or
-                    it.select_one('[class*="name"]') or
-                    it.select_one('h3') or it.select_one('h2')
-                )
-                n = name_el.get_text(strip=True) if name_el else 'NO NAME'
-                log.info(f'  Noon item: "{n}" is_lens={is_lens(n)}')
+
         if not items:
             break
         found = 0
