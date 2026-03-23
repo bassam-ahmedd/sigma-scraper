@@ -824,6 +824,7 @@ def scrape_camtime():
                 avail = 'In Stock'
             link     = item.select_one('a[href]')
             prod_url = link.get('href', '') if link else ''
+            log.info(f'  CamTime saved: "{name}"')
             products.append({'name': name, 'price': price,
                              'availability': avail, 'url': prod_url, 'sku': ''})
         log.info(f'  CamTime page {page}: {len(items)} items')
