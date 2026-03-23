@@ -427,8 +427,8 @@ def scrape_your_site():
                 avail = 'In Stock'
             if len(products) < 3:
                 log.info(f'  Your site item: name="{name}" is_lens={is_lens(name)}')
-            # Accept anything from your own site — already curated as Sigma lenses
-            if name:
+            # Filter out non-lens products (camera bodies, etc.)
+            if name and is_lens(name):
                 products[name] = {'price': price, 'availability': avail, 'url': prod_url}
         log.info(f'  Your site page {page}: {len(items)} items, {len(products)} total so far')
         if not soup.select_one('a.next, .pages-item-next a, [title="Next"]'):
@@ -599,6 +599,16 @@ def scrape_cameramix():
         items = soup.select('.product-layout, .product-thumb')
         if not items:
             break
+        # Deduplicate by URL
+        seen_cm = set()
+        deduped_cm = []
+        for item in items:
+            lnk = item.select_one('a[href]')
+            h = lnk.get('href','') if lnk else ''
+            if h and h not in seen_cm:
+                seen_cm.add(h)
+                deduped_cm.append(item)
+        items = deduped_cm if deduped_cm else items
         for item in items:
             link_el  = item.select_one('a.product-image, a[title*="Sigma"], a[title*="sigma"]')
             name     = link_el.get('title', '').strip() if link_el else ''
@@ -608,19 +618,8 @@ def scrape_cameramix():
                 if h:
                     name = h.get_text(strip=True)
                     prod_url = h.get('href', '')
-            # Accept if name passes is_lens OR if URL contains lens-like slug
-            url_looks_like_lens = bool(re.search(
-                r'\d+mm|\d+-\d+mm|f-\d+|\d+mm-f', prod_url.lower()))
-            if not name or (not is_lens(name) and not url_looks_like_lens):
+            if not name or not is_lens(name):
                 continue
-            # If Arabic name, try to get English name from URL slug
-            if name and not is_lens(name) and url_looks_like_lens:
-                # Extract English name from URL path
-                slug = prod_url.rstrip('/').split('/')[-1]
-                slug_name = slug.replace('-', ' ').title()
-                slug_name = slug_name.replace('.Html', '').replace('.html', '').strip()
-                if is_lens(slug_name):
-                    name = slug_name
             price_el = (
                 item.select_one('.price-new') or
                 item.select_one('.price-normal') or
