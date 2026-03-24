@@ -629,6 +629,7 @@ def scrape_cameramix():
             avail = detect_availability(item)
             if avail == 'Unknown' and price:
                 avail = 'In Stock'
+            log.info(f'  CameraMix saved: "{name}"')
             products.append({'name': name, 'price': price,
                              'availability': avail, 'url': prod_url, 'sku': ''})
         log.info(f'  CameraMix page {page}: {len(items)} items')
@@ -1174,7 +1175,8 @@ def write_unified_sheet(sh, all_results, your_products):
     tab_name   = 'Price Comparison'
     # AMT cols: Timestamp(1) + Product Name(1) + Price(1) + Avail(1) + URL(1) = 5
     # Per source: URL + Price + Avail + Diff + Status = 5
-    total_cols = 5 + COLS_PER_SOURCE * len(SOURCES)
+    SUMMARY_COLS = 4  # Lowest Price | Cheapest Brand | Cheapest Link | Price Diff vs Cheapest
+    total_cols = 5 + COLS_PER_SOURCE * len(SOURCES) + SUMMARY_COLS
 
     try:
         ws = sh.worksheet(tab_name)
@@ -1192,6 +1194,8 @@ def write_unified_sheet(sh, all_results, your_products):
     for src in SOURCES:
         row1 += [src, '', '', '', '']
         row2 += ['Product URL', 'Price', 'Availability', 'Price Diff (SAR)', 'Status']
+    row1 += ['Best Price', '', '', '']
+    row2 += ['Lowest Price (SAR)', 'Cheapest Brand', 'Cheapest Link', 'Your Price Diff vs Cheapest']
 
     ws.update(values=[row1], range_name='A1', value_input_option='USER_ENTERED')
     ws.update(values=[row2], range_name='A2', value_input_option='USER_ENTERED')
@@ -1262,6 +1266,37 @@ def write_unified_sheet(sh, all_results, your_products):
             else:
                 row += ['', '', '', '', 'Not listed']
 
+        # ── Find lowest price across all sources + AMT ──────────────────────
+        candidates = []
+        # Include AMT price
+        if y_price:
+            try:
+                candidates.append((float(y_price), 'Advanced Media', y_url))
+            except: pass
+        # Include each competitor price
+        for src_idx, src in enumerate(SOURCES):
+            # Price is at index 5 + src_idx*5 + 1 (within the row list)
+            price_idx = 5 + src_idx * COLS_PER_SOURCE + 1
+            url_idx   = 5 + src_idx * COLS_PER_SOURCE + 0
+            if len(row) > price_idx and row[price_idx]:
+                try:
+                    candidates.append((float(row[price_idx]), src, row[url_idx] if len(row) > url_idx else ''))
+                except: pass
+        if candidates:
+            best_price, best_brand, best_link = min(candidates, key=lambda x: x[0])
+            # Diff = your price - cheapest price (negative = you are cheaper, positive = you are more expensive)
+            if y_price:
+                try:
+                    diff_vs_best = float(y_price) - best_price
+                    diff_str = f'{diff_vs_best:+.2f}'
+                except:
+                    diff_str = ''
+            else:
+                diff_str = ''
+            row += [best_price, best_brand, best_link, diff_str]
+        else:
+            row += ['', '', '', '']
+
         data_rows.append(row)
 
     if data_rows:
@@ -1315,6 +1350,22 @@ def write_unified_sheet(sh, all_results, your_products):
             # Batch in chunks of 500 to avoid API limits
             for i in range(0, len(requests_body), 500):
                 sh.batch_update({'requests': requests_body[i:i+500]})
+
+    # Format Best Price header columns
+    best_price_col_start = 5 + COLS_PER_SOURCE * len(SOURCES) + 1
+    best_price_col_end   = best_price_col_start + SUMMARY_COLS
+    bp_start = col_letter(best_price_col_start)
+    bp_end   = col_letter(best_price_col_end)
+    ws.format(f'{bp_start}1:{bp_end}1', {
+        'backgroundColor': {'red': 0.1, 'green': 0.55, 'blue': 0.3},
+        'textFormat': {'bold': True, 'foregroundColor': {'red': 1, 'green': 1, 'blue': 1}},
+        'horizontalAlignment': 'CENTER'
+    })
+    ws.format(f'{bp_start}2:{bp_end}2', {
+        'backgroundColor': {'red': 0.6, 'green': 0.9, 'blue': 0.7},
+        'textFormat': {'bold': True},
+        'horizontalAlignment': 'CENTER'
+    })
 
     log.info(f'  Sheet written: {len(data_rows)} products x {len(SOURCES)} sources')
     return ws
