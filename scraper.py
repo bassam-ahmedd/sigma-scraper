@@ -1266,19 +1266,22 @@ def write_unified_sheet(sh, all_results, your_products):
             else:
                 row += ['', '', '', '', 'Not listed']
 
-        # ── Find lowest price across all sources + AMT ──────────────────────
+        # ── Find lowest price across all sources + AMT (In Stock only) ────────
         candidates = []
-        # Include AMT price
-        if y_price:
+        # Include AMT price (your site is always considered in stock)
+        if y_price and y_avail != 'Out of Stock':
             try:
                 candidates.append((float(y_price), 'Advanced Media', y_url))
             except: pass
-        # Include each competitor price
+        # Include each competitor price — only if In Stock
         for src_idx, src in enumerate(SOURCES):
-            # Price is at index 5 + src_idx*5 + 1 (within the row list)
             price_idx = 5 + src_idx * COLS_PER_SOURCE + 1
+            avail_idx = 5 + src_idx * COLS_PER_SOURCE + 2
             url_idx   = 5 + src_idx * COLS_PER_SOURCE + 0
             if len(row) > price_idx and row[price_idx]:
+                avail_val = row[avail_idx] if len(row) > avail_idx else ''
+                if avail_val == 'Out of Stock':
+                    continue  # skip out of stock
                 try:
                     candidates.append((float(row[price_idx]), src, row[url_idx] if len(row) > url_idx else ''))
                 except: pass
