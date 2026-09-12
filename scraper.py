@@ -676,7 +676,13 @@ def scrape_noon():
 
             # Deduplicate
             noon_urls = list(dict.fromkeys(noon_urls))
-            log.info(f'  Noon: reading col index {noon_col} — found {len(noon_urls)} existing Noon URLs in sheet')
+            # Filter: only keep URLs that are likely Sigma lens product pages
+            sigma_keywords = ['sigma', 'sig-', '50mm', '35mm', '85mm', '105mm', '24mm',
+                              '16mm', '30mm', '56mm', '18mm', '28mm', '14mm', '20mm',
+                              '70mm', '135mm', '150mm', '24-70', '18-50', '16-28',
+                              '28-70', '100-400', '150-600', '60-600', '50-100', '70-200']
+            noon_urls = [u for u in noon_urls if any(kw in u.lower() for kw in sigma_keywords)]
+            log.info(f'  Noon: reading col index {noon_col} — found {len(noon_urls)} Sigma product URLs in sheet')
             if noon_urls:
                 log.info(f'  Noon URL sample: {noon_urls[0]}')
     except Exception as e:
@@ -695,7 +701,7 @@ def scrape_noon():
                     'js_render'     : 'true',
                     'wait'          : '5000',
                 }
-                r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=40)
+                r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=25)
                 if r.status_code != 200 or len(r.text) < 3000:
                     log.warning(f'  Noon product page failed: {r.status_code} {url[:60]}')
                     continue
@@ -744,6 +750,10 @@ def scrape_noon():
                     atc = soup.select_one('[data-qa="pdp-add-to-cart"]') or soup.select_one('[class*="addToCart"]')
                     avail = 'In Stock' if atc else ('In Stock' if price else 'Out of Stock')
 
+                # Extra filter: must be a Sigma lens (not just any lens)
+                if 'sigma' not in name.lower():
+                    log.info(f'  Noon SKIP (not Sigma): "{name[:50]}"')
+                    continue
                 products.append({
                     'name': name, 'price': price,
                     'availability': avail, 'url': url, 'sku': ''
