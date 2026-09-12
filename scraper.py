@@ -760,8 +760,9 @@ def scrape_noon():
     if not products:
         log.info('  Noon: no existing URLs — trying category page...')
         cat_urls = [
-            'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/',
             'https://www.noon.com/saudi-en/search/?q=sigma+lens',
+            'https://www.noon.com/saudi-en/search/?q=sigma+camera+lens',
+            'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/',
         ]
         for cat_url in cat_urls:
             for page_num in range(1, 6):
