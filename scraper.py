@@ -359,6 +359,53 @@ def zenrows_get(url, render_js=False, retries=2, wait=5000):
 # YOUR SITE — ksa.amt.tv (Cloudflare → ZenRows)
 # ══════════════════════════════════════════════════════════════════════════════
 
+def scrape_sku_from_product_page(url):
+    """Scrape SKU from an individual Magento product page via ZenRows."""
+    if not url or not ZENROWS_KEY:
+        return ''
+    try:
+        soup = zenrows_get(url, render_js=False)
+        if not soup:
+            return ''
+        # Magento standard patterns for SKU
+        # 1. .product.attribute.sku .value
+        el = soup.select_one('.product.attribute.sku .value')
+        if el:
+            return el.get_text(strip=True)
+        # 2. itemprop="sku"
+        el = soup.select_one('[itemprop="sku"]')
+        if el:
+            return el.get('content', '') or el.get_text(strip=True)
+        # 3. .sku .value
+        el = soup.select_one('.sku .value')
+        if el:
+            return el.get_text(strip=True)
+        # 4. JSON-LD schema
+        import json as _json
+        for script in soup.select('script[type="application/ld+json"]'):
+            try:
+                data = _json.loads(script.string or '')
+                if isinstance(data, dict) and data.get('sku'):
+                    return str(data['sku'])
+                if isinstance(data, list):
+                    for item in data:
+                        if isinstance(item, dict) and item.get('sku'):
+                            return str(item['sku'])
+            except: pass
+        # 5. data-product-sku anywhere on page
+        el = soup.select_one('[data-product-sku]')
+        if el:
+            return el.get('data-product-sku', '').strip()
+        # 6. Raw HTML pattern
+        page_html = str(soup)
+        m = re.search(r'"sku"\s*:\s*"([^"]+)"', page_html)
+        if m:
+            return m.group(1).strip()
+    except Exception as e:
+        log.warning(f'  SKU scrape error for {url}: {e}')
+    return ''
+
+
 def scrape_your_site():
     log.info('Scraping YOUR site: ksa.amt.tv ...')
     products = {}
@@ -425,15 +472,41 @@ def scrape_your_site():
             avail    = detect_availability(item)
             if avail == 'Unknown':
                 avail = 'In Stock'
-            # Extract SKU from data attribute or URL slug ending in digits
+            # Extract SKU - try multiple Magento patterns
             sku = ''
+            # 1. data-product-sku attribute
             sku_el = item.select_one('[data-product-sku]')
             if sku_el:
                 sku = sku_el.get('data-product-sku', '').strip()
+            # 2. itemprop="sku"
+            if not sku:
+                sku_el = item.select_one('[itemprop="sku"]')
+                if sku_el:
+                    sku = sku_el.get('content', '') or sku_el.get_text(strip=True)
+            # 3. .sku class value
+            if not sku:
+                sku_el = item.select_one('.product-item-sku, .sku .value, .product-sku')
+                if sku_el:
+                    sku = sku_el.get_text(strip=True)
+            # 4. data-entity-id or data-product-id
+            if not sku:
+                for attr in ['data-entity-id', 'data-product-id', 'data-id']:
+                    val = item.get(attr, '')
+                    if val and str(val).isdigit():
+                        sku = str(val)
+                        break
+            # 5. JSON pattern in raw HTML
+            if not sku:
+                item_html = str(item)
+                m = re.search(r'\"sku\"\s*:\s*\"([^\"]+)\"', item_html)
+                if not m:
+                    m = re.search(r'"sku"\s*:\s*"([^"]+)"', item_html)
+                if m:
+                    sku = m.group(1).strip()
+            # 6. URL slug ending in digits
             if not sku and prod_url:
-                # Try to extract SKU from URL slug (e.g. sigma-85mm-...322965.html)
                 slug = prod_url.rstrip('/').split('/')[-1].replace('.html', '')
-                m = re.search(r'(\d{5,7})$', slug)
+                m = re.search(r'[-_](\d{4,7})$', slug)
                 if m:
                     sku = m.group(1)
             if len(products) < 3:
@@ -446,6 +519,19 @@ def scrape_your_site():
             break
         page += 1
         time.sleep(2)
+    # ── Fetch missing SKUs from individual product pages ─────────────────────
+    missing_sku = [(name, data) for name, data in products.items() if not data.get('sku')]
+    if missing_sku:
+        log.info(f'  Fetching SKUs for {len(missing_sku)} products from product pages...')
+        for name, data in missing_sku:
+            url = data.get('url', '')
+            if url:
+                sku = scrape_sku_from_product_page(url)
+                if sku:
+                    products[name]['sku'] = sku
+                    log.info(f'  SKU fetched: {name} -> {sku}')
+                time.sleep(1)  # polite delay
+
     log.info(f'  YOUR site total: {len(products)} products')
     return products
 
