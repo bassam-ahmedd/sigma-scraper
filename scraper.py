@@ -46,6 +46,13 @@ HEADERS = {
 
 # ── Sources list (order = column order in sheet) ──────────────────────────────
 SOURCES = ['Amazon SA', 'Noon', 'CameraMix', 'PClub', 'CamTime', 'AlamCam', 'CameraBox']
+
+# Manual SKU fallback — add any product whose SKU can't be auto-scraped
+# Key = exact product name from your sheet (case-insensitive), Value = SKU string
+# Find SKUs on your website product pages under the product title
+MANUAL_SKU_MAP = {
+    # 'sigma af 24mm f/1.4 dg dn (a) f/se': '258965',  # fill in correct SKU
+}
 COLS_PER_SOURCE = 5   # URL, Price, Availability, Price Diff, Status
 
 
@@ -532,6 +539,14 @@ def scrape_your_site():
                     log.info(f'  SKU fetched: {name} -> {sku}')
                 time.sleep(1)  # polite delay
 
+    # ── Apply manual SKU fallback for products that couldn't be auto-scraped ──
+    for name, data in products.items():
+        if not data.get('sku'):
+            manual = MANUAL_SKU_MAP.get(name.lower().strip())
+            if manual:
+                products[name]['sku'] = manual
+                log.info(f'  SKU (manual): {name} -> {manual}')
+
     log.info(f'  YOUR site total: {len(products)} products')
     return products
 
@@ -604,10 +619,21 @@ def scrape_noon():
     if not ZENROWS_KEY:
         log.warning('  Noon: ZENROWS_API_KEY not set — skipping')
         return products
-    base_url = 'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/'
+    # Noon Sigma lenses category — try category page first, fallback to search
+    base_url = 'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/?q=sigma'
+    fallback_url = 'https://www.noon.com/saudi-en/search/?q=sigma+lens'
     page_num = 1
     while page_num <= 10:
-        url  = base_url if page_num == 1 else f'{base_url}?page={page_num}'
+        if page_num == 1:
+            url = base_url
+        elif page_num == 2 and len(products) == 0:
+            # No results on page 1 of category — try search fallback
+            log.info('  Noon: category page empty, trying search fallback...')
+            url = fallback_url
+            page_num = 1  # reset for search
+            base_url = fallback_url
+        else:
+            url = f'{base_url}&page={page_num}' if '?' in base_url else f'{base_url}?page={page_num}'
         soup = zenrows_get(url, render_js=True, wait=10000)
         if not soup:
             break
@@ -1333,6 +1359,40 @@ def write_unified_sheet(sh, all_results, your_products):
             sh.batch_update({'requests': merge_requests})
         except Exception as e:
             log.warning(f'  Merge cells failed (non-fatal): {e}')
+
+    # ── Validation: print diagnostic summary ────────────────────────────────
+    log.info('=' * 60)
+    log.info('SCRAPE VALIDATION SUMMARY')
+    log.info('=' * 60)
+    log.info(f'  YOUR site: {len(your_products)} products')
+    for src in SOURCES:
+        src_products = all_results.get(src, [])
+        log.info(f'  {src}: {len(src_products)} products found')
+    log.info('-' * 60)
+    # Check for products on your site missing from each source
+    for src in SOURCES:
+        src_names = [p.get('name','').strip() for p in all_results.get(src, [])]
+        missing = []
+        for yname in your_products:
+            _, _, matched = match_products(yname, {n: {} for n in src_names if n})
+            # reverse match — check if any competitor product matches this AMT product
+            found = False
+            for sname in src_names:
+                s = score_lens_match(extract_lens_specs(yname), extract_lens_specs(sname))
+                if s >= 80:
+                    found = True
+                    break
+            if not found:
+                missing.append(yname)
+        if missing:
+            log.info(f'  {src}: {len(missing)} AMT products NOT found:')
+            for m in missing[:5]:
+                log.info(f'    - {m}')
+            if len(missing) > 5:
+                log.info(f'    ... and {len(missing)-5} more')
+        else:
+            log.info(f'  {src}: all AMT products found ✓')
+    log.info('=' * 60)
 
     # ── Build master product list ─────────────────────────────────────────────
     # Start with AMT products, then add competitor-only products
