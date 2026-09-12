@@ -364,7 +364,7 @@ def scrape_sku_from_product_page(url):
     if not url or not ZENROWS_KEY:
         return ''
     try:
-        soup = zenrows_get(url, render_js=False)
+        soup = zenrows_get(url, render_js=True, wait=5000)
         if not soup:
             return ''
         # Magento standard patterns for SKU
@@ -1296,6 +1296,43 @@ def write_unified_sheet(sh, all_results, your_products):
 
     ws.update(values=[row1], range_name='A1', value_input_option='USER_ENTERED')
     ws.update(values=[row2], range_name='A2', value_input_option='USER_ENTERED')
+
+    # ── Merge row-1 header cells ─────────────────────────────────────────────
+    # Merge: Timestamp(col0), Product Name(col1), SKU(col2)
+    # Advanced Media spans cols 3-5 (Price, Availability, URL)
+    # Each source spans 5 cols
+    # Best Price spans last 4 cols
+    merge_requests = []
+
+    def merge(start_col, end_col_exclusive):
+        return {
+            'mergeCells': {
+                'range': {
+                    'sheetId'          : ws.id,
+                    'startRowIndex'    : 0,
+                    'endRowIndex'      : 1,
+                    'startColumnIndex' : start_col,
+                    'endColumnIndex'   : end_col_exclusive,
+                },
+                'mergeType': 'MERGE_ALL'
+            }
+        }
+
+    # Advanced Media: cols 3-5 (3 cols)
+    merge_requests.append(merge(3, 6))
+    # Each source: 5 cols each
+    for src_i in range(len(SOURCES)):
+        start = 6 + src_i * COLS_PER_SOURCE
+        merge_requests.append(merge(start, start + COLS_PER_SOURCE))
+    # Best Price: last 4 cols
+    bp_start = 6 + COLS_PER_SOURCE * len(SOURCES)
+    merge_requests.append(merge(bp_start, bp_start + SUMMARY_COLS))
+
+    if merge_requests:
+        try:
+            sh.batch_update({'requests': merge_requests})
+        except Exception as e:
+            log.warning(f'  Merge cells failed (non-fatal): {e}')
 
     # ── Build master product list ─────────────────────────────────────────────
     # Start with AMT products, then add competitor-only products
