@@ -425,11 +425,22 @@ def scrape_your_site():
             avail    = detect_availability(item)
             if avail == 'Unknown':
                 avail = 'In Stock'
+            # Extract SKU from data attribute or URL slug ending in digits
+            sku = ''
+            sku_el = item.select_one('[data-product-sku]')
+            if sku_el:
+                sku = sku_el.get('data-product-sku', '').strip()
+            if not sku and prod_url:
+                # Try to extract SKU from URL slug (e.g. sigma-85mm-...322965.html)
+                slug = prod_url.rstrip('/').split('/')[-1].replace('.html', '')
+                m = re.search(r'(\d{5,7})$', slug)
+                if m:
+                    sku = m.group(1)
             if len(products) < 3:
-                log.info(f'  Your site item: name="{name}" is_lens={is_lens(name)}')
+                log.info(f'  Your site item: name="{name}" sku="{sku}" is_lens={is_lens(name)}')
             # Filter out non-lens products (camera bodies, etc.)
             if name and is_lens(name):
-                products[name] = {'price': price, 'availability': avail, 'url': prod_url}
+                products[name] = {'price': price, 'availability': avail, 'url': prod_url, 'sku': sku}
         log.info(f'  Your site page {page}: {len(items)} items, {len(products)} total so far')
         if not soup.select_one('a.next, .pages-item-next a, [title="Next"]'):
             break
@@ -1173,10 +1184,10 @@ def col_letter(n):
 
 def write_unified_sheet(sh, all_results, your_products):
     tab_name   = 'Price Comparison'
-    # AMT cols: Timestamp(1) + Product Name(1) + Price(1) + Avail(1) + URL(1) = 5
+    # AMT cols: Timestamp(1) + Product Name(1) + SKU(1) + Price(1) + Avail(1) + URL(1) = 6
     # Per source: URL + Price + Avail + Diff + Status = 5
     SUMMARY_COLS = 4  # Lowest Price | Cheapest Brand | Cheapest Link | Price Diff vs Cheapest
-    total_cols = 5 + COLS_PER_SOURCE * len(SOURCES) + SUMMARY_COLS
+    total_cols = 6 + COLS_PER_SOURCE * len(SOURCES) + SUMMARY_COLS
 
     try:
         ws = sh.worksheet(tab_name)
@@ -1189,8 +1200,8 @@ def write_unified_sheet(sh, all_results, your_products):
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
 
     # ── Headers ───────────────────────────────────────────────────────────────
-    row1 = ['Timestamp', 'Product Name', 'Advanced Media', '', '']
-    row2 = ['', '', 'Price', 'Availability', 'Product URL']
+    row1 = ['Timestamp', 'Product Name', 'SKU', 'Advanced Media', '', '']
+    row2 = ['', '', '', 'Price', 'Availability', 'Product URL']
     for src in SOURCES:
         row1 += [src, '', '', '', '']
         row2 += ['Product URL', 'Price', 'Availability', 'Price Diff (SAR)', 'Status']
@@ -1224,8 +1235,9 @@ def write_unified_sheet(sh, all_results, your_products):
         y_price = y_data.get('price', '')
         y_avail = y_data.get('availability', '')
         y_url   = y_data.get('url', '')
+        y_sku   = y_data.get('sku', '')
 
-        row = [now, product_name, y_price or '', y_avail or '', y_url]
+        row = [now, product_name, y_sku, y_price or '', y_avail or '', y_url]
 
         for src in SOURCES:
             best_p, best_score = None, 0
@@ -1274,10 +1286,11 @@ def write_unified_sheet(sh, all_results, your_products):
                 candidates.append((float(y_price), 'Advanced Media', y_url))
             except: pass
         # Include each competitor price — only if In Stock
+        # Note: row now has 6 AMT columns (Timestamp, Product Name, SKU, Price, Availability, URL)
         for src_idx, src in enumerate(SOURCES):
-            price_idx = 5 + src_idx * COLS_PER_SOURCE + 1
-            avail_idx = 5 + src_idx * COLS_PER_SOURCE + 2
-            url_idx   = 5 + src_idx * COLS_PER_SOURCE + 0
+            price_idx = 6 + src_idx * COLS_PER_SOURCE + 1
+            avail_idx = 6 + src_idx * COLS_PER_SOURCE + 2
+            url_idx   = 6 + src_idx * COLS_PER_SOURCE + 0
             if len(row) > price_idx and row[price_idx]:
                 avail_val = row[avail_idx] if len(row) > avail_idx else ''
                 if avail_val == 'Out of Stock':
@@ -1326,7 +1339,8 @@ def write_unified_sheet(sh, all_results, your_products):
             actual_row = row_idx + 3
             for src_idx in range(len(SOURCES)):
                 # Status is the 5th column of each source block (index 4 within block)
-                status_col_idx = 5 + src_idx * COLS_PER_SOURCE + 4  # 0-based
+                # +6 for AMT columns: Timestamp, Product Name, SKU, Price, Availability, URL
+                status_col_idx = 6 + src_idx * COLS_PER_SOURCE + 4  # 0-based
                 status_val = row[status_col_idx] if len(row) > status_col_idx else ''
                 if status_val == 'Cheaper than competitor':
                     bg = {'red': 0.2, 'green': 0.8, 'blue': 0.2}
@@ -1355,7 +1369,7 @@ def write_unified_sheet(sh, all_results, your_products):
                 sh.batch_update({'requests': requests_body[i:i+500]})
 
     # Format Best Price header columns
-    best_price_col_start = 5 + COLS_PER_SOURCE * len(SOURCES) + 1
+    best_price_col_start = 6 + COLS_PER_SOURCE * len(SOURCES) + 1
     best_price_col_end   = best_price_col_start + SUMMARY_COLS
     bp_start = col_letter(best_price_col_start)
     bp_end   = col_letter(best_price_col_end)
