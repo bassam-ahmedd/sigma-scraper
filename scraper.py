@@ -332,7 +332,7 @@ def plain_get(url, retries=3, verify_ssl=True):
     return None
 
 
-def zenrows_get(url, render_js=False, retries=2, wait=5000):
+def zenrows_get(url, render_js=False, retries=2, wait=5000, residential=False):
     if not ZENROWS_KEY:
         log.warning(f'  ZenRows key missing — cannot fetch {url}')
         return None
@@ -614,91 +614,135 @@ def scrape_amazon():
 # ══════════════════════════════════════════════════════════════════════════════
 
 def scrape_noon():
+    """Scrape Noon via their catalog API — much more reliable than HTML scraping."""
     log.info('Scraping Noon ...')
     products = []
-    if not ZENROWS_KEY:
-        log.warning('  Noon: ZENROWS_API_KEY not set — skipping')
-        return products
-    # Noon Sigma lenses category — try category page first, fallback to search
-    base_url = 'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/?q=sigma'
-    fallback_url = 'https://www.noon.com/saudi-en/search/?q=sigma+lens'
-    page_num = 1
-    while page_num <= 10:
-        if page_num == 1:
-            url = base_url
-        elif page_num == 2 and len(products) == 0:
-            # No results on page 1 of category — try search fallback
-            log.info('  Noon: category page empty, trying search fallback...')
-            url = fallback_url
-            page_num = 1  # reset for search
-            base_url = fallback_url
-        else:
-            url = f'{base_url}&page={page_num}' if '?' in base_url else f'{base_url}?page={page_num}'
-        soup = zenrows_get(url, render_js=True, wait=10000)
-        if not soup:
-            break
-        items = (
-            soup.select('[data-qa="product-block"]') or
-            soup.select('[class*="ProductBlock"]') or
-            soup.select('[class*="product-block"]') or
-            soup.select('[class*="productContainer"]') or
-            [a.find_parent('div') for a in soup.select('a[href*="/p/"]') if a.find_parent('div')]
-        )
-        seen_ids = set()
-        unique_items = []
-        for it in items:
-            if id(it) not in seen_ids:
-                seen_ids.add(id(it))
-                unique_items.append(it)
-        items = unique_items
-        log.info(f'  Noon page {page_num}: {len(items)} items')
 
-        if not items:
+    # Noon catalog API — returns JSON directly, no JS rendering needed
+    API_URLS = [
+        # Brand catalog API
+        'https://api.noon.com/catalog/v2/ae/plp?sort_by=popularity&limit=50&page={page}&filters=root.brand.en%3ASigma%7Croot.category.code%3A16166',
+        # Search API fallback
+        'https://api.noon.com/catalog/v2/sa/search?q=sigma+lens&limit=48&page={page}&lang=en',
+    ]
+
+    headers = {
+        'User-Agent'      : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+        'Accept'          : 'application/json, text/plain, */*',
+        'Accept-Language' : 'en-US,en;q=0.9',
+        'Origin'          : 'https://www.noon.com',
+        'Referer'         : 'https://www.noon.com/',
+        'x-noon-site'     : 'SAU',
+    }
+
+    for api_url_template in API_URLS:
+        found_any = False
+        for page in range(1, 11):
+            url = api_url_template.format(page=page)
+            try:
+                r = requests.get(url, headers=headers, timeout=30)
+                log.info(f'  Noon API page {page}: HTTP {r.status_code}')
+                if r.status_code != 200:
+                    break
+                data = r.json()
+                # Handle different response shapes
+                items = (
+                    data.get('hits', []) or
+                    data.get('products', []) or
+                    data.get('items', []) or
+                    (data.get('result', {}) or {}).get('hits', [])
+                )
+                if not items:
+                    log.info(f'  Noon API: no items on page {page}')
+                    break
+                page_found = 0
+                for item in items:
+                    name = (
+                        item.get('name') or
+                        item.get('title') or
+                        item.get('name_en') or ''
+                    ).strip()
+                    if not name or not is_lens(name):
+                        continue
+                    price_raw = (
+                        item.get('price', {}).get('value') or
+                        item.get('sale_price') or
+                        item.get('price') or ''
+                    )
+                    price = str(clean_price(str(price_raw)) or '')
+                    avail_raw = item.get('availability', item.get('in_stock', True))
+                    if isinstance(avail_raw, bool):
+                        avail = 'In Stock' if avail_raw else 'Out of Stock'
+                    else:
+                        avail = 'In Stock' if str(avail_raw).lower() in ('true', 'in_stock', 'available', '1') else 'Out of Stock'
+                    sku = str(item.get('sku', item.get('id', item.get('product_id', ''))))
+                    prod_url = item.get('url', item.get('product_url', ''))
+                    if prod_url and not prod_url.startswith('http'):
+                        prod_url = 'https://www.noon.com' + prod_url
+                    if not prod_url and sku:
+                        prod_url = f'https://www.noon.com/saudi-en/{sku}/p/'
+                    products.append({
+                        'name': name, 'price': price,
+                        'availability': avail, 'url': prod_url, 'sku': ''
+                    })
+                    page_found += 1
+                log.info(f'  Noon API page {page}: {page_found} lens products')
+                found_any = found_any or page_found > 0
+                if page_found == 0:
+                    break
+                time.sleep(1)
+            except Exception as e:
+                log.warning(f'  Noon API error page {page}: {e}')
+                break
+        if found_any:
             break
-        found = 0
-        for item in items:
-            name_el = (
-                item.select_one('[data-qa="product-name"]') or
-                item.select_one('[class*="productTitle"]') or
-                item.select_one('[class*="product-title"]') or
-                item.select_one('[class*="ProductTitle"]') or
-                item.select_one('[class*="name"]') or
-                item.select_one('h3') or item.select_one('h2')
-            )
-            price_el = (
-                item.select_one('[data-qa="price-amount"]') or
-                item.select_one('[class*="priceNow"]') or
-                item.select_one('[class*="price-now"]') or
-                item.select_one('[class*="selling-price"]') or
-                item.select_one('[class*="sellingPrice"]') or
-                item.select_one('[class*="Price"]') or
-                item.select_one('[class*="price"]') or
-                item.select_one('strong') or
-                item.select_one('span[class*="amount"]') or
-                item.select_one('[data-testid*="price"]') or
-                item.select_one('[itemprop="price"]')
-            )
-            link_el  = item.select_one('a[href*="/p/"]') or item.select_one('a[href]')
-            name      = name_el.get_text(strip=True)  if name_el  else ''
-            price_raw = price_el.get_text(strip=True) if price_el else ''
-            price     = str(clean_price(price_raw) or '')
-            if not name or not is_lens(name):
+        log.info(f'  Noon: API URL {api_url_template[:60]} gave no results, trying next...')
+
+    # If API gave nothing, fall back to ZenRows HTML scraping
+    if not products and ZENROWS_KEY:
+        log.info('  Noon: API failed, trying ZenRows HTML scrape...')
+        noon_urls = [
+            'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/',
+            'https://www.noon.com/saudi-en/search/?q=sigma+lens',
+        ]
+        for base_url in noon_urls:
+            soup = zenrows_get(base_url, render_js=True, wait=15000)
+            if not soup:
                 continue
+            items = (
+                soup.select('[data-qa="product-block"]') or
+                soup.select('[class*="ProductBlock"]') or
+                soup.select('[class*="product-block"]') or
+                [a.find_parent('div') for a in soup.select('a[href*="/p/"]') if a.find_parent('div')]
+            )
+            items = list({id(i): i for i in items}.values())
+            log.info(f'  Noon ZenRows {base_url}: {len(items)} items')
+            for item in items:
+                name_el = (
+                    item.select_one('[data-qa="product-name"]') or
+                    item.select_one('[class*="productTitle"]') or
+                    item.select_one('h3') or item.select_one('h2')
+                )
+                price_el = (
+                    item.select_one('[data-qa="price-amount"]') or
+                    item.select_one('[class*="priceNow"]') or
+                    item.select_one('[class*="Price"]')
+                )
+                link_el = item.select_one('a[href*="/p/"]') or item.select_one('a[href]')
+                name = name_el.get_text(strip=True) if name_el else ''
+                if not name or not is_lens(name):
+                    continue
+                price = str(clean_price(price_el.get_text(strip=True) if price_el else '') or '')
+                avail = detect_availability(item)
+                if avail == 'Unknown' and price:
+                    avail = 'In Stock'
+                href = link_el.get('href', '') if link_el else ''
+                prod_url = href if href.startswith('http') else 'https://www.noon.com' + href
+                products.append({'name': name, 'price': price,
+                                 'availability': avail, 'url': prod_url, 'sku': ''})
+            if products:
+                break
 
-            avail    = detect_availability(item)
-            if avail == 'Unknown' and price:
-                avail = 'In Stock'
-            href     = link_el.get('href', '') if link_el else ''
-            prod_url = href if href.startswith('http') else 'https://www.noon.com' + href
-            products.append({'name': name, 'price': price,
-                             'availability': avail, 'url': prod_url, 'sku': ''})
-            found += 1
-        log.info(f'  Noon page {page_num}: {found} lens products saved')
-        nxt = soup.select_one('[aria-label="Next"], [class*="nextPage"], [class*="next-page"]')
-        if not nxt or found == 0:
-            break
-        page_num += 1
-        time.sleep(2)
     log.info(f'  Noon total: {len(products)}')
     return products
 
@@ -1356,7 +1400,25 @@ def write_unified_sheet(sh, all_results, your_products):
 
     if merge_requests:
         try:
+            # First unmerge all cells in row 1 to avoid "must select all merged cells" error
+            unmerge = [{
+                'unmergeCells': {
+                    'range': {
+                        'sheetId'          : ws.id,
+                        'startRowIndex'    : 0,
+                        'endRowIndex'      : 1,
+                        'startColumnIndex' : 0,
+                        'endColumnIndex'   : total_cols,
+                    }
+                }
+            }]
+            try:
+                sh.batch_update({'requests': unmerge})
+            except Exception:
+                pass  # ignore if nothing was merged
+            # Now apply new merges
             sh.batch_update({'requests': merge_requests})
+            log.info('  Header cells merged successfully')
         except Exception as e:
             log.warning(f'  Merge cells failed (non-fatal): {e}')
 
