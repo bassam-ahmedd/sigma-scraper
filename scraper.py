@@ -676,7 +676,9 @@ def scrape_noon():
 
             # Deduplicate
             noon_urls = list(dict.fromkeys(noon_urls))
-            log.info(f'  Noon: found {len(noon_urls)} existing product URLs in sheet')
+            log.info(f'  Noon: reading col index {noon_col} — found {len(noon_urls)} existing Noon URLs in sheet')
+            if noon_urls:
+                log.info(f'  Noon URL sample: {noon_urls[0]}')
     except Exception as e:
         log.warning(f'  Noon: could not read sheet URLs: {e}')
 
@@ -1294,16 +1296,30 @@ def scrape_camerabox():
                     classes  = card.get('class', [])
                     avail    = 'Out of Stock' if 'out-of-stock' in classes else 'In Stock'
                     prod_id  = card.get('id', '').replace('product-', '')
-                    # Name: prefer img alt tag (most reliable)
+                    # Name: try multiple sources
                     name = ''
-                    img = card.find('img', alt=True)
-                    if img and img.get('alt', '').strip():
-                        name = img['alt'].strip()
+                    # 1. card name/title attribute
+                    name = card.get('name', '') or card.get('title', '')
+                    # 2. img alt
                     if not name:
-                        for sel in ['h3 a', 'h2 a', '.product-card__title a', 'h3', 'h2']:
+                        img = card.find('img', alt=True)
+                        if img and img.get('alt', '').strip() and len(img['alt'].strip()) > 5:
+                            name = img['alt'].strip()
+                    # 3. heading tags and links
+                    if not name:
+                        for sel in ['h3 a', 'h2 a', '.product-card__title a',
+                                     '[slot="title"]', '[class*="title"]',
+                                     'h3', 'h2', 'p']:
                             el = card.select_one(sel)
-                            if el and el.get_text(strip=True):
+                            if el and el.get_text(strip=True) and len(el.get_text(strip=True)) > 5:
                                 name = el.get_text(strip=True)
+                                break
+                    # 4. any text content in the card that looks like a product name
+                    if not name:
+                        for el in card.find_all(True):
+                            t = el.get_text(strip=True)
+                            if len(t) > 15 and ('sigma' in t.lower() or 'mm' in t.lower()):
+                                name = t
                                 break
                     # URL from first anchor
                     prod_url = ''
@@ -1341,7 +1357,10 @@ def scrape_camerabox():
                                 prod_url = pd.get('url', prod_url)
                         except Exception as e:
                             log.warning(f'  CameraBox product API error: {e}')
-                    if not name or not is_lens(name):
+                    if not name:
+                        continue
+                    if not is_lens(name):
+                        log.info(f'  CameraBox SKIP (not lens): "{name}"')
                         continue
                     log.info(f'  CameraBox: "{name}" price={price}')
                     products.append({'name': name, 'price': price,
