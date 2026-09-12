@@ -764,19 +764,21 @@ def scrape_noon():
             'https://www.noon.com/saudi-en/search/?q=sigma+lens',
         ]
         for cat_url in cat_urls:
-            params = {
-                'apikey': ZENROWS_KEY, 'url': cat_url,
-                'antibot': 'true', 'premium_proxy': 'true',
-                'proxy_country': 'sa', 'js_render': 'true', 'wait': '10000',
-            }
-            try:
-                r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=60)
-                log.info(f'  Noon category {cat_url[:60]} -> {r.status_code} / {len(r.text)} bytes')
-                if r.status_code == 200 and len(r.text) > 10000:
-                    soup = BeautifulSoup(r.text, 'lxml')
-                    links = soup.select('a[href*="/p/"]')
-                    if len(links) > 3:
-                        log.info(f'  Noon category: found {len(links)} product links')
+            for page_num in range(1, 6):
+                paged_url = cat_url if page_num == 1 else f'{cat_url}&page={page_num}' if '?' in cat_url else f'{cat_url}?page={page_num}'
+                params = {
+                    'apikey': ZENROWS_KEY, 'url': paged_url,
+                    'antibot': 'true', 'premium_proxy': 'true',
+                    'proxy_country': 'sa', 'js_render': 'true', 'wait': '10000',
+                }
+                try:
+                    r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=60)
+                    log.info(f'  Noon category page {page_num} {paged_url[:60]} -> {r.status_code} / {len(r.text)} bytes')
+                    if r.status_code == 200 and len(r.text) > 10000:
+                        soup = BeautifulSoup(r.text, 'lxml')
+                        links = soup.select('a[href*="/p/"]')
+                        if len(links) > 3:
+                            log.info(f'  Noon category page {page_num}: found {len(links)} product links')
                         # Parse products from category page
                         items = list({id(a.find_parent('div')): a.find_parent('div')
                                       for a in links if a.find_parent('div')}.values())
@@ -793,10 +795,16 @@ def scrape_noon():
                             prod_url = href if href.startswith('http') else 'https://www.noon.com' + href
                             products.append({'name': name, 'price': price,
                                              'availability': avail, 'url': prod_url, 'sku': ''})
-                        if products:
-                            break
-            except Exception as e:
-                log.warning(f'  Noon category error: {e}')
+                        if not products and page_num == 1:
+                            continue  # try next page
+                        break
+                    else:
+                        break  # non-200 or small page
+                except Exception as e:
+                    log.warning(f'  Noon category page {page_num} error: {e}')
+                    break
+            if products:
+                break
 
     log.info(f'  Noon total: {len(products)}')
     return products
