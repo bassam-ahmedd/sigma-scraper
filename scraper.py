@@ -614,27 +614,21 @@ def scrape_amazon():
 # ══════════════════════════════════════════════════════════════════════════════
 
 def scrape_noon():
-    """Scrape Noon via ZenRows with multiple fallback strategies."""
+    """Scrape Noon via ZenRows. Uses fast non-JS first, then JS fallback."""
     log.info('Scraping Noon ...')
     products = []
     if not ZENROWS_KEY:
         log.warning('  Noon: ZENROWS_KEY not set — skipping')
         return products
 
-    # Strategy: try multiple URL + parameter combinations
-    strategies = [
-        # (url, render_js, wait_ms, extra_params)
-        ('https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/', True,  20000, {'js_scenario': '[{"wait":15000}]'}),
-        ('https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/', True,  15000, {}),
-        ('https://www.noon.com/saudi-en/search/?q=sigma+lens',                                               True,  15000, {}),
-        ('https://www.noon.com/saudi-en/search/?q=sigma+camera+lens',                                        True,  12000, {}),
-        ('https://www.noon.com/saudi-en/search/?q=sigma',                                                    True,  12000, {}),
+    # URL options to try
+    urls = [
+        'https://www.noon.com/saudi-en/electronics-and-mobiles/camera-and-photo-16165/lenses-16166/sigma/',
+        'https://www.noon.com/saudi-en/search/?q=sigma+lens&fcluster=Brand%7CSigma',
+        'https://www.noon.com/saudi-en/search/?q=sigma+lens',
     ]
 
-    soup = None
-    used_url = None
-    for url, render_js, wait, extra in strategies:
-        log.info(f'  Noon: trying {url[:70]}...')
+    def try_zenrows(url, render_js, wait_ms, timeout_s):
         params = {
             'apikey'        : ZENROWS_KEY,
             'url'           : url,
@@ -644,59 +638,52 @@ def scrape_noon():
         }
         if render_js:
             params['js_render'] = 'true'
-            params['wait']      = str(wait)
-        params.update(extra)
+            params['wait']      = str(wait_ms)
+        try:
+            r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=timeout_s)
+            log.info(f'  Noon ZenRows (js={render_js}, wait={wait_ms}) {url[:60]} -> {r.status_code} / {len(r.text)} bytes')
+            if r.status_code == 200 and len(r.text) > 10000:
+                return BeautifulSoup(r.text, 'lxml')
+            elif r.status_code != 200:
+                log.warning(f'  Noon ZenRows error: {r.text[:150]}')
+        except Exception as e:
+            log.warning(f'  Noon ZenRows timeout/error: {e}')
+        return None
 
-        for attempt in range(2):
-            try:
-                r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=120)
-                log.info(f'  Noon ZenRows {url[:50]} -> HTTP {r.status_code}')
-                if r.status_code == 200 and len(r.text) > 5000:
-                    from bs4 import BeautifulSoup
-                    soup = BeautifulSoup(r.text, 'lxml')
-                    used_url = url
-                    # Quick check — does it have product-like content?
-                    test_items = (
-                        soup.select('[data-qa="product-block"]') or
-                        soup.select('[class*="productContainer"]') or
-                        soup.select('a[href*="/p/"]')
-                    )
-                    if test_items:
-                        log.info(f'  Noon: found {len(test_items)} items on {url[:50]}')
-                        break
-                    else:
-                        log.info(f'  Noon: page loaded but no product items found')
-                        soup = None
-                else:
-                    log.warning(f'  Noon: {r.status_code} / {len(r.text)} bytes')
-                    time.sleep(3)
-            except Exception as e:
-                log.warning(f'  Noon attempt {attempt+1} error: {e}')
+    soup = None
+    used_url = None
+
+    for url in urls:
+        # Try 1: No JS render (fast, ~10s) - works if Noon serves HTML without JS
+        soup = try_zenrows(url, render_js=False, wait_ms=0, timeout_s=30)
         if soup:
-            break
-        time.sleep(5)
+            # Check if we got real content
+            test = soup.select('a[href*="/p/"]')
+            if len(test) > 5:
+                used_url = url
+                log.info(f'  Noon: got {len(test)} product links (no-JS mode)')
+                break
+            soup = None
+
+        # Try 2: JS render with 8s wait (medium, ~30s total)
+        soup = try_zenrows(url, render_js=True, wait_ms=8000, timeout_s=50)
+        if soup:
+            test = soup.select('a[href*="/p/"]')
+            if len(test) > 5:
+                used_url = url
+                log.info(f'  Noon: got {len(test)} product links (JS 8s mode)')
+                break
+            soup = None
+
+        time.sleep(3)
 
     if not soup:
-        log.warning('  Noon: all strategies failed — 0 products')
+        log.warning('  Noon: all attempts failed — 0 products')
         return products
 
     # Parse products from soup
-    page_num = 1
-    while page_num <= 8:
-        if page_num > 1:
-            sep = '&' if '?' in used_url else '?'
-            next_url = f'{used_url}{sep}page={page_num}'
-            params['url'] = next_url
-            try:
-                r = requests.get('https://api.zenrows.com/v1/', params=params, timeout=120)
-                if r.status_code != 200 or len(r.text) < 5000:
-                    break
-                from bs4 import BeautifulSoup
-                soup = BeautifulSoup(r.text, 'lxml')
-            except Exception as e:
-                log.warning(f'  Noon page {page_num} error: {e}')
-                break
-
+    def parse_noon_page(soup):
+        found = 0
         items = (
             soup.select('[data-qa="product-block"]') or
             soup.select('[class*="ProductBlock"]') or
@@ -707,25 +694,16 @@ def scrape_noon():
                   if a.find_parent('div')}.values())
         )
         items = list({id(i): i for i in items if i}.values())
-        log.info(f'  Noon page {page_num}: {len(items)} raw items')
-
-        if not items:
-            break
-
-        found = 0
         for item in items:
             name_el = (
                 item.select_one('[data-qa="product-name"]') or
                 item.select_one('[class*="productTitle"]') or
                 item.select_one('[class*="product-title"]') or
-                item.select_one('[class*="ProductTitle"]') or
                 item.select_one('h3') or item.select_one('h2')
             )
             price_el = (
                 item.select_one('[data-qa="price-amount"]') or
                 item.select_one('[class*="priceNow"]') or
-                item.select_one('[class*="price-now"]') or
-                item.select_one('[class*="sellingPrice"]') or
                 item.select_one('[class*="Price"]') or
                 item.select_one('[itemprop="price"]')
             )
@@ -742,16 +720,28 @@ def scrape_noon():
             products.append({'name': name, 'price': price,
                              'availability': avail, 'url': prod_url, 'sku': ''})
             found += 1
+        return found
 
-        log.info(f'  Noon page {page_num}: {found} lens products saved')
-        nxt = soup.select_one('[aria-label="Next"], [class*="nextPage"], [class*="next-page"], [rel="next"]')
-        if not nxt or found == 0:
-            break
-        page_num += 1
-        time.sleep(3)
+    found = parse_noon_page(soup)
+    log.info(f'  Noon page 1: {found} lens products saved')
+
+    # Try additional pages if first page worked
+    if found > 0:
+        for page_num in range(2, 9):
+            sep = '&' if '?' in used_url else '?'
+            next_url = f'{used_url}{sep}page={page_num}'
+            next_soup = try_zenrows(next_url, render_js=True, wait_ms=8000, timeout_s=50)
+            if not next_soup:
+                break
+            pf = parse_noon_page(next_soup)
+            log.info(f'  Noon page {page_num}: {pf} lens products saved')
+            if pf == 0:
+                break
+            time.sleep(2)
 
     log.info(f'  Noon total: {len(products)}')
     return products
+
 
 
 
