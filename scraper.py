@@ -526,7 +526,50 @@ def scrape_your_site():
             break
         page += 1
         time.sleep(2)
-    # ── Fetch missing SKUs from individual product pages ─────────────────────
+    # ── Load cached SKUs from sheet to avoid re-scraping ──────────────────────
+    cached_skus = {}
+    try:
+        import gspread as _gspread
+        from google.oauth2.service_account import Credentials as _Creds
+        import json as _json, os as _os
+        sa_json = _os.environ.get('GOOGLE_SERVICE_ACCOUNT', '')
+        gsheet_id = _os.environ.get('GSHEET_ID', '')
+        if sa_json and gsheet_id:
+            _creds = _Creds.from_service_account_info(
+                _json.loads(sa_json),
+                scopes=['https://www.googleapis.com/auth/spreadsheets',
+                        'https://www.googleapis.com/auth/drive']
+            )
+            _gc = _gspread.authorize(_creds)
+            _sh = _gc.open_by_key(gsheet_id)
+            _ws = None
+            for _w in _sh.worksheets():
+                if 'price' in _w.title.lower() or 'comparison' in _w.title.lower():
+                    _ws = _w; break
+            if not _ws: _ws = _sh.sheet1
+            _vals = _ws.get_all_values()
+            # Row 2 = headers, find Product Name and SKU col indices
+            _headers = _vals[1] if len(_vals) > 1 else []
+            _name_col = next((i for i,h in enumerate(_headers) if h.strip() == 'Product Name'), 1)
+            _sku_col  = next((i for i,h in enumerate(_headers) if h.strip() == 'SKU'), 2)
+            for _row in _vals[2:]:
+                if len(_row) > max(_name_col, _sku_col):
+                    _n = _row[_name_col].strip()
+                    _s = _row[_sku_col].strip()
+                    if _n and _s:
+                        cached_skus[_n.lower()] = _s
+            log.info(f'  Loaded {len(cached_skus)} cached SKUs from sheet')
+    except Exception as _e:
+        log.warning(f'  Could not load cached SKUs: {_e}')
+
+    # Apply cached SKUs first
+    for name, data in products.items():
+        if not data.get('sku'):
+            cached = cached_skus.get(name.lower(), '')
+            if cached:
+                products[name]['sku'] = cached
+
+    # ── Fetch missing SKUs from individual product pages (only if not cached) ──
     missing_sku = [(name, data) for name, data in products.items() if not data.get('sku')]
     if missing_sku:
         log.info(f'  Fetching SKUs for {len(missing_sku)} products from product pages...')
@@ -538,6 +581,8 @@ def scrape_your_site():
                     products[name]['sku'] = sku
                     log.info(f'  SKU fetched: {name} -> {sku}')
                 time.sleep(1)  # polite delay
+    else:
+        log.info('  All SKUs loaded from cache — no product page scraping needed')
 
     # ── Apply manual SKU fallback for products that couldn't be auto-scraped ──
     for name, data in products.items():
