@@ -1243,7 +1243,27 @@ def scrape_camerabox():
                 time.sleep(3)
             except Exception as e:
                 log.error(f'  CameraBox ZenRows error: {e}')
-                log.info('  CameraBox: timed out, skipping for this run')
+                if cb_page == 1 and 'timed out' in str(e).lower():
+                    # Retry once with a fresh request
+                    log.info('  CameraBox: timeout on page 1, retrying in 10s...')
+                    time.sleep(10)
+                    try:
+                        r2 = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=60)
+                        log.info(f'  CameraBox retry -> HTTP {r2.status_code} / {len(r2.text)} bytes')
+                        if r2.status_code == 200 and len(r2.text) > 10000:
+                            from bs4 import BeautifulSoup as _BS
+                            soup = _BS(r2.text, 'html.parser')
+                            cards = (
+                                soup.select('[class*="product-card"]') or
+                                soup.select('[class*="ProductCard"]') or
+                                soup.select('[data-product-id]') or
+                                soup.select('article') or
+                                soup.select('.product')
+                            )
+                            log.info(f'  CameraBox retry: {len(cards)} cards found')
+                    except Exception as e2:
+                        log.error(f'  CameraBox retry also failed: {e2}')
+                log.info('  CameraBox: skipping for this run')
                 break
 
     log.info(f'  CameraBox total: {len(products)}')
