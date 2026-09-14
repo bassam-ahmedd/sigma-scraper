@@ -1137,8 +1137,13 @@ def scrape_camerabox():
         log.info('  CameraBox: trying ZenRows html.parser ...')
         cb_page = 1
         while True:
-            cb_url = ('https://camerabox.com.sa/en/search?q=sigma' if cb_page == 1
-                      else f'https://camerabox.com.sa/en/search?q=sigma&page={cb_page}')
+            # Try multiple URL formats - the site sometimes changes which works
+            cb_urls_to_try = [
+                'https://camerabox.com.sa/search?q=sigma',
+                'https://camerabox.com.sa/en/search?q=sigma',
+                'https://camerabox.com.sa/categories/lenses-20?q=sigma',
+            ]
+            cb_url = cb_urls_to_try[0] if cb_page == 1 else f'{cb_urls_to_try[0]}&page={cb_page}'
             cb_params = {
                 'apikey'        : ZENROWS_KEY,
                 'url'           : cb_url,
@@ -1233,8 +1238,31 @@ def scrape_camerabox():
                                      'availability': avail, 'url': prod_url, 'sku': prod_id})
                     page_found += 1
                 log.info(f'  CameraBox page {cb_page}: {page_found} lenses saved')
+                if len(cards) == 0 and cb_page == 1:
+                    log.info(f'  CameraBox: 0 cards on {cb_url}, trying fallback URLs...')
+                    for fb_url in cb_urls_to_try[1:]:
+                        try:
+                            fb_params = {**cb_params, 'url': fb_url}
+                            fb_r = requests.get('https://api.zenrows.com/v1/', params=fb_params, timeout=60)
+                            if fb_r.status_code == 200 and len(fb_r.text) > 10000:
+                                from bs4 import BeautifulSoup as _BSF
+                                fb_soup = _BSF(fb_r.text, 'html.parser')
+                                fb_cards = (
+                                    fb_soup.select('[class*="product-card"]') or
+                                    fb_soup.select('[class*="ProductCard"]') or
+                                    fb_soup.select('[data-product-id]') or
+                                    fb_soup.select('article') or
+                                    fb_soup.select('.product')
+                                )
+                                log.info(f'  CameraBox fallback {fb_url}: {len(fb_cards)} cards')
+                                if fb_cards:
+                                    soup = fb_soup
+                                    cards = fb_cards
+                                    break
+                        except Exception as fb_e:
+                            log.warning(f'  CameraBox fallback error: {fb_e}')
                 if page_found == 0 and cards:
-                    log.info(f'  CameraBox first card HTML: {str(cards[0])[:500]}')
+                    log.info(f'  CameraBox first card HTML: {str(cards[0])[:300]}')
 
                 # Salla loads all products on one page via infinite scroll
                 # Stop after page 1 — page 2+ just returns same products
