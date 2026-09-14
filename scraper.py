@@ -1145,15 +1145,16 @@ def scrape_camerabox():
             ]
             cb_url = cb_urls_to_try[0] if cb_page == 1 else f'{cb_urls_to_try[0]}&page={cb_page}'
             cb_params = {
-                'apikey'        : ZENROWS_KEY,
-                'url'           : cb_url,
-                'antibot'       : 'true',
-                'premium_proxy' : 'true',
-                'js_render'     : 'true',
-                'wait'          : '12000',
+                'apikey'          : ZENROWS_KEY,
+                'url'             : cb_url,
+                'antibot'         : 'true',
+                'premium_proxy'   : 'true',
+                'js_render'       : 'true',
+                'wait'            : '5000',
+                'js_instructions' : '[{"scroll_y":1500},{"wait":2000},{"scroll_y":3000},{"wait":2000},{"scroll_y":5000},{"wait":2000},{"scroll_y":7000},{"wait":2000}]',
             }
             try:
-                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=60)
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=120)
                 log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
                 if r.status_code != 200:
                     break
