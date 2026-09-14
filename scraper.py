@@ -1150,7 +1150,7 @@ def scrape_camerabox():
                 'antibot'       : 'true',
                 'premium_proxy' : 'true',
                 'js_render'     : 'true',
-                'wait'          : '8000',
+                'wait'          : '12000',
             }
             try:
                 r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=60)
@@ -1239,7 +1239,8 @@ def scrape_camerabox():
                     page_found += 1
                 log.info(f'  CameraBox page {cb_page}: {page_found} lenses saved')
                 if len(cards) == 0 and cb_page == 1:
-                    log.info(f'  CameraBox: 0 cards on {cb_url}, trying fallback URLs...')
+                    log.info(f'  CameraBox: 0 cards on {cb_url} ({len(r.text)} bytes), trying fallback URLs...')
+                    log.info(f'  CameraBox HTML preview: {r.text[:1000]}')
                     for fb_url in cb_urls_to_try[1:]:
                         try:
                             fb_params = {**cb_params, 'url': fb_url}
