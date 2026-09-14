@@ -1140,16 +1140,15 @@ def scrape_camerabox():
             cb_url = ('https://camerabox.com.sa/en/search?q=sigma' if cb_page == 1
                       else f'https://camerabox.com.sa/en/search?q=sigma&page={cb_page}')
             cb_params = {
-                'apikey'          : ZENROWS_KEY,
-                'url'             : cb_url,
-                'antibot'         : 'true',
-                'premium_proxy'   : 'true',
-                'js_render'       : 'true',
-                'wait'            : '5000',
-                'js_instructions' : '[{"scroll_y":2000},{"wait":1500},{"scroll_y":4000},{"wait":1500},{"scroll_y":6000},{"wait":1500}]',
+                'apikey'        : ZENROWS_KEY,
+                'url'           : cb_url,
+                'antibot'       : 'true',
+                'premium_proxy' : 'true',
+                'js_render'     : 'true',
+                'wait'          : '8000',
             }
             try:
-                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=90)
+                r = requests.get('https://api.zenrows.com/v1/', params=cb_params, timeout=60)
                 log.info(f'  CameraBox ZenRows page {cb_page} -> HTTP {r.status_code}')
                 if r.status_code != 200:
                     break
